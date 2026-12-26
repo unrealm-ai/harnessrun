@@ -267,17 +267,20 @@ test('signed-out visitors on / see the shared homepage, keep their choice throug
   m = await mount(fetchImpl);
   try {
     await wait();
-    assert.match(m.host.textContent, /把最耗你的工作，交给专属 Agent/);
-    assert.match(m.host.textContent, /热门 Agent/);
+    assert.match(m.host.textContent, /直接对话，即时调度隔离沙箱里的 Agent/);
+    assert.match(m.host.textContent, /精选 Agent 蓝图/);
+    assert.match(m.host.textContent, /可选 Harness 运行时/);
+    assert.match(m.host.textContent, /Codex/);
+    assert.match(m.host.textContent, /Claude Code/);
     assert.equal(m.host.querySelector('#home-templates'), null, 'full template grid moved out of / onto /employees');
     assert.match(m.host.textContent, /经营数据分析师/);
-    assert.match(m.host.textContent, /先当一次老板/);
+    assert.match(m.host.textContent, /交互式沙箱演练/);
     assert.ok(m.host.querySelector('.hero.is-orbit'), '/ renders the orbital employee hero');
     assert.equal(m.host.querySelector('.hero-sub'), null, 'hero keeps the subtitle line removed');
     const orbitCards = [...m.host.querySelectorAll('.orbit-card')];
     assert.equal(orbitCards.length, 12, 'orbital ring shows 12 distinct Agent cards');
     assert.equal(m.host.querySelectorAll('.mq-tile').length, 0, 'horizontal scrolling marquee is replaced');
-    assert.ok(orbitCards.every(card => button(card, '部署此 Agent')), 'every employee card exposes a 部署此 Agent button below it');
+    assert.ok(orbitCards.every(card => button(card, '部署')), 'every blueprint card exposes a 部署 button below it');
     assert.equal(m.host.querySelector('a[href="/about/"]')?.textContent.trim(), '关于 HarnessRun');
     assert.ok(requested.some(url => url.includes('/public/official-agent-templates')), 'guests load live public official templates');
     assert.ok(!requested.some(url => !url.includes('/public/') && url.includes('agent-templates')), 'guests must not call authenticated template APIs');
@@ -297,7 +300,7 @@ test('signed-out visitors on / see the shared homepage, keep their choice throug
     const signupModal = document.querySelector('[data-testid="home-auth-modal"]');
     assert.ok(signupModal, 'floating auth modal opens on signup CTA');
     assert.match(signupModal.textContent, /创建企业协同账号/);
-    assert.match(signupModal.querySelector('[data-testid="home-auth-context-hint"]')?.textContent || '', /留在当前页面立即开启团队/);
+    assert.match(signupModal.querySelector('[data-testid="home-auth-context-hint"]')?.textContent || '', /留在当前页面立即进入工作区/);
 
     // Pressing Escape dismisses the modal without leaving /.
     window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
@@ -315,8 +318,8 @@ test('signed-out visitors on / see the shared homepage, keep their choice throug
     await wait();
     assert.equal(document.querySelector('[data-testid="home-auth-modal"]'), null);
 
-    // Clicking 匹配 Agent 并执行 → as a guest opens the floating auth modal directly on /.
-    const composerBtn = [...m.host.querySelectorAll('button')].find(b => b.textContent.includes('匹配 Agent 并执行'));
+    // Clicking 调度 Agent 执行 as a guest opens the floating auth modal directly on /.
+    const composerBtn = [...m.host.querySelectorAll('button')].find(b => b.textContent.includes('调度 Agent 执行'));
     assert.ok(composerBtn, 'composer submit button exists');
     composerBtn.click();
     await wait();
@@ -334,13 +337,13 @@ test('signed-out visitors on / see the shared homepage, keep their choice throug
 
     // Dismissing a work-triggered modal clears the queued intent so it does not leak into a later login.
     const orbitCard = orbitCards.find(el => el.textContent.includes('经营数据分析师'));
-    const hireButton = button(orbitCard, '部署此 Agent');
-    assert.ok(hireButton, 'orbital employee card exposes a 部署此 Agent button');
+    const hireButton = button(orbitCard, '部署');
+    assert.ok(hireButton, 'orbital blueprint card exposes a 部署 button');
     hireButton.click();
     await wait();
-    assert.equal(window.location.pathname, '/', 'clicking 部署此 Agent stays on /');
+    assert.equal(window.location.pathname, '/', 'clicking 部署 stays on /');
     const hireModal = document.querySelector('[data-testid="home-auth-modal"]');
-    assert.ok(hireModal, 'clicking 部署此 Agent opens floating auth modal');
+    assert.ok(hireModal, 'clicking 部署 opens floating auth modal');
     assert.match(hireModal.querySelector('[data-testid="home-auth-context-hint"]')?.textContent || '', /经营数据分析师/);
     hireModal.querySelector('[data-testid="home-auth-modal-close"]').click();
     await wait();
@@ -418,13 +421,13 @@ test('guest typing a task and signing in via the floating modal restores matched
     textarea.dispatchEvent(new window.Event('input', { bubbles: true }));
     await wait();
 
-    const submitBtn = [...m.host.querySelectorAll('button')].find(b => b.textContent.includes('匹配 Agent 并执行'));
+    const submitBtn = [...m.host.querySelectorAll('button')].find(b => b.textContent.includes('调度 Agent 执行'));
     submitBtn.click();
     await wait();
     assert.equal(window.location.pathname, '/', 'submitting composer stays on /');
     const modal = document.querySelector('[data-testid="home-auth-modal"]');
     assert.ok(modal, 'floating auth modal opens with task context');
-    assert.match(modal.querySelector('[data-testid="home-auth-context-hint"]')?.textContent || '', /保留当前任务/);
+    assert.match(modal.querySelector('[data-testid="home-auth-context-hint"]')?.textContent || '', /保留当前指令/);
 
     // Switch to the Login tab inside the floating modal and sign in.
     const loginTab = [...modal.querySelectorAll('[role="tab"], .n-tabs-tab')].find(el => el.textContent.trim() === '登录');
@@ -486,7 +489,7 @@ test('signed-in members on / get workspace data, restored work, and view=templat
   const m = await mount(fetchImpl);
   try {
     await wait(120);
-    assert.match(m.host.textContent, /王总，今天把哪件工作交给 Agent 团队？/);
+    assert.match(m.host.textContent, /王总，直接输入任务，调度你的 Agent 工作区/);
     assert.match(m.host.textContent, /研发交付助理/);
     assert.match(m.host.textContent, /周报助手/);
     assert.ok(m.host.querySelector('.d2-main-content.is-immersive-home'), 'homepage takes over the shell on /');
@@ -535,18 +538,19 @@ test('homepage copy switches to English without reloading', async () => {
   try {
     setLocale('en-US', { persist: false });
     await wait();
-    assert.match(m.host.textContent, /Hand your most draining work to a dedicated Agent/);
+    assert.match(m.host.textContent, /Chat directly to dispatch sandboxed Agents right away/);
+    assert.match(m.host.textContent, /Pluggable Harness Runtimes/);
     assert.match(m.host.textContent, /Business Data Analyst/);
-    assert.ok([...m.host.querySelectorAll('.orbit-card')].every(card => button(card, 'Deploy Agent')), 'orbital hire buttons switch to English');
+    assert.ok([...m.host.querySelectorAll('.orbit-card')].every(card => button(card, 'Deploy')), 'orbital deploy buttons switch to English');
     assert.ok(m.host.querySelector('a[href="/en/"]'), 'English about link points to /en/');
-    assert.equal(/把最耗你的工作/.test(m.host.textContent), false);
+    assert.equal(/直接对话，即时调度/.test(m.host.textContent), false);
 
     button(m.host, 'Get started').click();
     await wait();
     const modal = document.querySelector('[data-testid="home-auth-modal"]');
     assert.ok(modal, 'English signup button opens floating auth modal');
     assert.match(modal.textContent, /Create workspace account/);
-    assert.match(modal.querySelector('[data-testid="home-auth-context-hint"]')?.textContent || '', /start your team right on this page/);
+    assert.match(modal.querySelector('[data-testid="home-auth-context-hint"]')?.textContent || '', /enter your workspace right on this page/);
     assert.equal(/[\u4e00-\u9fff]/.test(modal.textContent), false, 'English floating auth modal contains no Chinese text');
     modal.querySelector('[data-testid="home-auth-modal-close"]').click();
     await wait();
@@ -556,7 +560,7 @@ test('homepage copy switches to English without reloading', async () => {
   }
 });
 
-test('homepage defaults to the light theme, switches to dark, and remembers the choice', async () => {
+test('homepage defaults to the dark theme, switches to light, and remembers the choice', async () => {
   window.history.replaceState(null, '', '/');
   sessionStorage.setItem('harnessrun:home-perk-dismissed', '1');
   localStorage.removeItem('harnessrun:home-theme');
@@ -572,35 +576,35 @@ test('homepage defaults to the light theme, switches to dark, and remembers the 
   try {
     const page = () => m.host.querySelector('.kiko-home');
     const toggle = () => m.host.querySelector('.theme-toggle');
-    assert.equal(page().dataset.theme, 'light', 'light is the default look');
-    assert.equal(toggle().getAttribute('aria-label'), '切换到暗色主题');
+    assert.equal(page().dataset.theme, 'dark', 'dark obsidian is the default look');
+    assert.equal(toggle().getAttribute('aria-label'), '切换到亮色主题');
     toggle().click();
     await wait();
-    assert.equal(page().dataset.theme, 'dark');
-    assert.equal(toggle().getAttribute('aria-label'), '切换到亮色主题');
-    assert.equal(localStorage.getItem('harnessrun:home-theme'), 'dark');
+    assert.equal(page().dataset.theme, 'light');
+    assert.equal(toggle().getAttribute('aria-label'), '切换到暗色主题');
+    assert.equal(localStorage.getItem('harnessrun:home-theme'), 'light');
 
     // The teleported template drawer and floating auth modal follow the page theme.
     m.host.querySelector('#home-hot-rail .portrait').click();
     await wait();
-    assert.equal(document.querySelector('.home-drawer-root')?.dataset.theme, 'dark');
+    assert.equal(document.querySelector('.home-drawer-root')?.dataset.theme, 'light');
     document.querySelector('.home-drawer-root .close').click();
     await wait();
 
     button(m.host, '快速开始').click();
     await wait();
-    assert.equal(document.querySelector('[data-testid="home-auth-modal-backdrop"]')?.dataset.theme, 'dark');
+    assert.equal(document.querySelector('[data-testid="home-auth-modal-backdrop"]')?.dataset.theme, 'light');
     document.querySelector('[data-testid="home-auth-modal-close"]').click();
     await wait();
 
     // A fresh visit restores the saved theme.
     await m.cleanup();
     m = await mount(guestFetch);
-    assert.equal(page().dataset.theme, 'dark');
+    assert.equal(page().dataset.theme, 'light');
     toggle().click();
     await wait();
-    assert.equal(page().dataset.theme, 'light');
-    assert.equal(localStorage.getItem('harnessrun:home-theme'), 'light');
+    assert.equal(page().dataset.theme, 'dark');
+    assert.equal(localStorage.getItem('harnessrun:home-theme'), 'dark');
   } finally {
     localStorage.removeItem('harnessrun:home-theme');
     await m.cleanup();
@@ -649,15 +653,13 @@ test('homepage spreads distinct v3 portraits across legacy-default custom templa
   });
   try {
     await wait(120);
-    const orbitSrcs = [...m.host.querySelectorAll('.orbit-card img')].map(img => img.getAttribute('src'));
-    assert.equal(orbitSrcs.length, 12, 'renders all 12 constellation cards');
-    assert.equal(new Set(orbitSrcs).size, 12, `constellation portraits must all be distinct, got ${orbitSrcs.join(', ')}`);
-    for (const src of orbitSrcs) {
-      assert.match(src, /^\/employee-avatars\/v3\/0(0[1-9]|[1-6][0-9]|7[0-2])\/front\.gif$/, `expected v3 gif portrait, got ${src}`);
-    }
-    const hotSrcs = [...m.host.querySelectorAll('#home-hot-rail .portrait img')].map(img => img.getAttribute('src'));
-    assert.equal(hotSrcs.length, 12);
-    assert.equal(new Set(hotSrcs).size, 12, 'hot rail portraits must all be distinct');
+    const orbitIds = [...m.host.querySelectorAll('.orbit-card')].map(el => el.getAttribute('data-agent-id'));
+    assert.equal(orbitIds.length, 12, 'renders all 12 constellation cards');
+    assert.equal(new Set(orbitIds).size, 12, `constellation nodes must all be distinct, got ${orbitIds.join(', ')}`);
+    assert.equal(m.host.querySelectorAll('.orbit-card .agent-tech-badge svg').length, 12, 'every constellation card renders a technical SVG emblem');
+    const hotKeys = [...m.host.querySelectorAll('#home-hot-rail .portrait')].map(el => el.getAttribute('data-template-key'));
+    assert.equal(hotKeys.length, 12);
+    assert.equal(new Set(hotKeys).size, 12, 'hot rail blueprints must all be distinct');
   } finally {
     await m.cleanup();
   }
@@ -865,8 +867,9 @@ test('standalone Agent Hub (/employees) works for guests, filters in zh/en, and 
     assert.equal(allCards.length, liveOfficialPool.length, 'guest plaza lists all live published official Agents including cloud-created ones');
     assert.match(m.host.textContent, /云端专属增长顾问/);
     assert.ok(m.host.querySelector('.sort-select'), 'guest plaza exposes sort selector');
-    const cardAvatars = allCards.map(c => c.querySelector('img')?.getAttribute('src'));
-    assert.equal(new Set(cardAvatars).size, allCards.length, 'plaza cards display distinct portraits');
+    const cardKeys = allCards.map(c => c.getAttribute('data-template-key'));
+    assert.equal(new Set(cardKeys).size, allCards.length, 'plaza cards display distinct blueprints');
+    assert.ok(allCards.every(c => c.querySelector('.agent-tech-badge svg')), 'every plaza card renders a technical SVG emblem');
 
     // Industry tab + contextual subcategory filter.
     button(m.host, '金融投研').click();
@@ -1089,8 +1092,8 @@ test('guest plaza paginates 25+ live official templates and restores cloud-only 
     assert.equal(page2Cards.length, 2, 'page 2 renders the remaining 2 employees');
     assert.match(page2Cards[0].textContent, /云端官方员工 25/);
 
-    // Click hire on page-2 cloud-only template (no builtin_key) -> opens floating auth modal and saves templateId intent.
-    button(page2Cards[0], '登录后上岗').click();
+    // Click deploy on page-2 cloud-only template (no builtin_key) -> opens floating auth modal and saves templateId intent.
+    button(page2Cards[0], '登录后部署').click();
     await wait();
     const modal = document.querySelector('[data-testid="home-auth-modal"]');
     assert.ok(modal, 'clicking hire on cloud-only template opens floating auth modal');

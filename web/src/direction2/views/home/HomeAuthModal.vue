@@ -17,7 +17,7 @@ const props = withDefaults(
   }>(),
   {
     initialTab: 'login',
-    theme: 'light',
+    theme: 'dark',
     contextHint: '',
     completing: false,
   },
@@ -42,13 +42,13 @@ const modalThemeOverrides = computed<GlobalThemeOverrides>(() => {
       fontFamily: 'Inter, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, sans-serif',
       ...(isDark
         ? {
-            bodyColor: '#151716',
-            cardColor: '#151716',
-            modalColor: '#151716',
-            popoverColor: '#1b1e1d',
-            inputColor: '#1d201f',
-            borderColor: 'rgba(255, 255, 255, 0.13)',
-            dividerColor: 'rgba(255, 255, 255, 0.08)',
+            bodyColor: '#0d1412',
+            cardColor: '#0d1412',
+            modalColor: '#0d1412',
+            popoverColor: '#121c19',
+            inputColor: '#111a17',
+            borderColor: 'rgba(43, 207, 153, 0.2)',
+            dividerColor: 'rgba(43, 207, 153, 0.1)',
           }
         : {}),
     },
@@ -253,11 +253,11 @@ onUnmounted(() => {
 }
 
 .home-auth-modal-root.is-dark .home-auth-modal-dialog {
-  background: #151716;
-  border-color: rgba(255, 255, 255, 0.12);
+  background: #0d1412;
+  border-color: rgba(43, 207, 153, 0.22);
   box-shadow:
-    0 32px 84px -16px rgba(0, 0, 0, 0.78),
-    0 0 0 1px rgba(43, 207, 153, 0.08);
+    0 32px 84px -16px rgba(0, 0, 0, 0.84),
+    0 0 0 1px rgba(43, 207, 153, 0.1);
 }
 
 @keyframes home-auth-backdrop-in {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue';
-import D2EmployeeAvatar from '../../components/D2EmployeeAvatar.vue';
+import AgentTechBadge from './AgentTechBadge.vue';
 import { useI18n } from '../../i18n';
 import { SCENARIO_KEYS, type ScenarioKey } from '../../api/home';
 
@@ -21,7 +21,7 @@ const approved = reactive<Record<ScenarioKey, boolean>>({ complaints: false, mee
 const owner = ref<'A' | 'B'>('A');
 const ownerShort = computed(() => owner.value === 'A' ? t('home.theater.meeting.ownerA') : t('home.theater.meeting.ownerB'));
 const approveLabel = computed(() => current.value === 'incident' ? t('home.theater.incident.approve') : t('home.theater.complaints.approve'));
-const avatarFor: Record<ScenarioKey, string> = { complaints: 'v3-016', meeting: 'v3-032', incident: 'v3-042' };
+const badgeFor: Record<ScenarioKey, string> = { complaints: 'support-agent', meeting: 'meeting-coordinator', incident: 'sre-oncall' };
 const done = computed(() => approved[current.value]);
 
 function approve(choice?: 'A' | 'B') {
@@ -62,7 +62,7 @@ defineExpose({ focusScenario });
             <div class="bubble" :class="{ alert: current === 'incident' }">{{ t(`home.theater.${current}.user`) }}</div>
           </div>
           <div class="agent-row">
-            <D2EmployeeAvatar :name="t('home.theater.agentAlt')" :preset="avatarFor[current]" size="sm" class="agent-avatar" />
+            <AgentTechBadge :identity="badgeFor[current]" :name="t('home.theater.agentAlt')" size="sm" pulse class="agent-avatar" />
             <div class="agent-col">
               <p class="agent-text">{{ t(`home.theater.${current}.agent`) }}</p>
               <div v-if="!done" class="approval">

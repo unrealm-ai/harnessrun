@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useMessage } from 'naive-ui';
-import D2EmployeeAvatar from '../../components/D2EmployeeAvatar.vue';
 import HomeTopBar from './HomeTopBar.vue';
 import HomeFooter from './HomeFooter.vue';
 import HomeEmployeeOrbit, { type HeroOrbitEmployee } from './HomeEmployeeOrbit.vue';
 import HomeMissionTheater from './HomeMissionTheater.vue';
 import HomeTemplateDrawer from './HomeTemplateDrawer.vue';
+import AgentTechBadge from './AgentTechBadge.vue';
 import { useI18n } from '../../i18n';
 import { getIndustryDef } from '../../constants/market-taxonomy';
 import { templatesApi, type AgentTemplate } from '../../api/templates';
@@ -391,6 +391,44 @@ const channels = computed(() => [
   { key: 'dingtalk', label: t('home.trust.dingtalk') },
   { key: 'wecom', label: t('home.trust.wecom') },
 ]);
+const harnesses = computed(() => [
+  {
+    key: 'pi',
+    name: 'Pi',
+    badge: t('home.harnesses.badgeDefault'),
+    badgeTone: 'mint',
+    config: 'harness: pi-rpc',
+    desc: t('home.harnesses.piDesc'),
+  },
+  {
+    key: 'codex',
+    name: 'Codex',
+    badge: t('home.harnesses.badgePluggable'),
+    badgeTone: 'cyan',
+    config: 'harness: codex',
+    desc: t('home.harnesses.codexDesc'),
+  },
+  {
+    key: 'claude',
+    name: 'Claude Code',
+    badge: t('home.harnesses.badgePluggable'),
+    badgeTone: 'violet',
+    config: 'harness: claude-code',
+    desc: t('home.harnesses.claudeDesc'),
+  },
+  {
+    key: 'custom',
+    name: t('home.harnesses.customName'),
+    badge: t('home.harnesses.badgeExtensible'),
+    badgeTone: 'amber',
+    config: 'harness: custom',
+    desc: t('home.harnesses.customDesc'),
+  },
+]);
+const templateRuntimeSpec = (item: HomeTemplate) => {
+  if (item.packages.length > 0) return `pi-rpc · ${item.packages.length} mcp`;
+  return 'pi-rpc · podman';
+};
 </script>
 
 <template>
@@ -435,15 +473,26 @@ const channels = computed(() => [
           <div class="hero-backdrop-grid" />
           <div class="hero-backdrop-fade" />
         </div>
+        <div v-else class="hero-tech-bg" aria-hidden="true">
+          <div class="hero-dot-grid" />
+          <div class="hero-radial-glow" />
+        </div>
         <div class="hero-content">
+          <div class="hero-eyebrow">
+            <span class="eyebrow-dot" aria-hidden="true" />
+            <span>{{ t('home.hero.eyebrow') }}</span>
+          </div>
           <div class="wordmark" aria-hidden="true"><img src="/brand/mark.svg" alt="" /><span>HarnessRun</span></div>
           <h1>{{ headline }}</h1>
 
           <div class="composer">
-            <textarea
-              ref="composerInput" v-model="prompt" rows="2" :aria-label="t('home.composer.aria')"
-              :placeholder="t('home.composer.placeholder')" @keydown="onComposerKey"
-            />
+            <div class="composer-input-row">
+              <span class="composer-prompt" aria-hidden="true">&gt;_</span>
+              <textarea
+                ref="composerInput" v-model="prompt" rows="2" :aria-label="t('home.composer.aria')"
+                :placeholder="t('home.composer.placeholder')" @keydown="onComposerKey"
+              />
+            </div>
             <div class="composer-foot">
               <span class="composer-hint">{{ t('home.composer.hint') }}</span>
               <button type="button" class="btn-mint" @click="runMatch">{{ t('home.composer.submit') }}</button>
@@ -462,7 +511,7 @@ const channels = computed(() => [
             <p v-if="!matches.length" class="match-note">{{ t('home.match.none') }}</p>
             <ul v-else class="match-list">
               <li v-for="item in matches" :key="item.id">
-                <D2EmployeeAvatar :name="item.name" :preset="item.avatar" :identity-key="item.id" size="md" rounded="square" />
+                <AgentTechBadge :identity="item.key || item.id" :name="item.name" size="md" pulse />
                 <div class="match-text">
                   <strong>{{ item.name }}</strong>
                   <span>{{ item.role }}</span>
@@ -486,6 +535,27 @@ const channels = computed(() => [
       </section>
 
       <div class="container">
+        <!-- ================= pluggable harness runtimes ================= -->
+        <section id="home-harnesses" class="section" :aria-label="t('home.harnesses.title')">
+          <div class="harness-strip">
+            <div class="harness-head">
+              <span class="mono-eyebrow">{{ t('home.harnesses.eyebrow') }}</span>
+              <h2>{{ t('home.harnesses.title') }}</h2>
+              <p>{{ t('home.harnesses.sub') }}</p>
+            </div>
+            <div class="harness-grid">
+              <article v-for="engine in harnesses" :key="engine.key" class="harness-card" :class="`tone-${engine.badgeTone}`">
+                <div class="harness-card-top">
+                  <strong class="harness-name">{{ engine.name }}</strong>
+                  <span class="harness-pill">{{ engine.badge }}</span>
+                </div>
+                <p class="harness-desc">{{ engine.desc }}</p>
+                <code class="harness-code">{{ engine.config }}</code>
+              </article>
+            </div>
+          </div>
+        </section>
+
         <!-- ================= theater ================= -->
         <div id="home-theater" class="section">
           <HomeMissionTheater ref="theater" :guest="guest" :collapsible="!guest" @run-real="runReal" />
@@ -501,7 +571,7 @@ const channels = computed(() => [
           <p v-else-if="agentsState === 'ready' && !agents.length" class="state-line">{{ t('home.myTeam.empty') }}</p>
           <div v-else-if="agents.length" class="rail">
             <article v-for="agent in agents" :key="agent.id" class="team-card">
-              <D2EmployeeAvatar :name="agent.name" :preset="agent.avatar" :identity-key="agent.id" size="lg" rounded="square" />
+              <AgentTechBadge :identity="agent.id" :name="agent.name" size="lg" :pulse="agent.enabled" />
               <div class="team-text">
                 <strong>{{ agent.name }}</strong>
                 <span>{{ agent.enabled ? agent.role : t('home.myTeam.disabled') }}</span>
@@ -520,10 +590,15 @@ const channels = computed(() => [
           <div class="rail-wrap">
             <button type="button" class="rail-arrow left" :aria-label="t('home.hot.prev')" @click="scrollRail('home-hot-rail', -1)">‹</button>
             <div id="home-hot-rail" class="rail">
-              <article v-for="item in hotTemplates" :key="item.id" class="portrait" @click="onCardClick($event, item)">
+              <article v-for="item in hotTemplates" :key="item.id" class="portrait" :data-template-key="item.key || item.id" @click="onCardClick($event, item)">
                 <div class="portrait-image">
-                  <D2EmployeeAvatar :name="item.name" :preset="item.avatar" :identity-key="item.id" size="xl" rounded="square" class="portrait-avatar" />
-                  <span v-if="industryLabel(item)" class="portrait-chip">{{ industryLabel(item) }}</span>
+                  <div class="blueprint-stage">
+                    <div class="blueprint-top">
+                      <AgentTechBadge :identity="item.key || item.id" :name="item.name" size="lg" pulse />
+                      <span v-if="industryLabel(item)" class="portrait-chip">{{ industryLabel(item) }}</span>
+                    </div>
+                    <div class="blueprint-spec">{{ templateRuntimeSpec(item) }}</div>
+                  </div>
                   <div class="portrait-overlay">
                     <button type="button" class="btn-mint" @click="hire(item)">{{ guest ? t('home.market.hireGuest') : t('home.market.hire') }}</button>
                   </div>
@@ -539,7 +614,7 @@ const channels = computed(() => [
         <!-- ================= self-host banner ================= -->
         <section id="home-selfhost" class="section">
           <div class="promo">
-            <code class="promo-term"><span>$</span> git clone …/harnessrun.git<br /><span>$</span> ./start.sh</code>
+            <code class="promo-term"><span>$</span> git clone …/harnessrun.git<br /><span>$</span> cd harnessrun &amp;&amp; ./start.sh</code>
             <div class="promo-text">
               <strong>{{ t('home.selfhost.title') }} · <em>{{ t('home.selfhost.highlight') }}</em></strong>
               <span>{{ t('home.selfhost.desc') }}</span>
@@ -658,7 +733,69 @@ const channels = computed(() => [
 
 /* hero */
 .hero { position: relative; overflow: hidden; }
+.hero-tech-bg { position: absolute; inset: 0; pointer-events: none; overflow: hidden; z-index: 0; }
+.hero-dot-grid {
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(var(--home-dot-grid) 1px, transparent 1px);
+  background-size: 24px 24px;
+  -webkit-mask-image: radial-gradient(75% 70% at 50% 42%, #000 0%, rgba(0, 0, 0, 0.45) 60%, transparent 100%);
+  mask-image: radial-gradient(75% 70% at 50% 42%, #000 0%, rgba(0, 0, 0, 0.45) 60%, transparent 100%);
+}
+.hero-radial-glow {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(54% 48% at 50% 38%, rgba(43, 207, 153, 0.14) 0%, rgba(43, 207, 153, 0.03) 48%, transparent 78%),
+    linear-gradient(180deg, transparent 74%, var(--home-bg) 100%);
+}
 .hero-content { position: relative; z-index: 6; width: 100%; max-width: 820px; margin: 0 auto; padding: 0 20px; text-align: center; }
+.hero-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: var(--home-glass-soft);
+  border: 1px solid var(--home-glass-soft-line);
+  font-family: var(--home-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--home-accent-text);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+.eyebrow-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--home-mint);
+  box-shadow: 0 0 10px var(--home-mint);
+}
+.composer-input-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.composer-prompt {
+  flex: none;
+  padding-top: 6px;
+  padding-left: 4px;
+  font-family: var(--home-mono);
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--home-accent-text);
+  user-select: none;
+}
+.chip-glass::before {
+  content: '$';
+  font-family: var(--home-mono);
+  color: var(--home-accent-text);
+  margin-right: 6px;
+  font-weight: 700;
+}
 
 /* 3D floating employee hero (/new) */
 .hero.is-orbit {
@@ -774,10 +911,130 @@ const channels = computed(() => [
 .composer textarea { width: 100%; resize: none; border: 0; background: transparent; color: var(--home-text); font: inherit; font-size: 16px; line-height: 1.55; outline: none !important; padding: 4px 6px; }
 .composer textarea::placeholder { color: var(--home-faint); }
 .composer-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 8px; }
-.composer-hint { font-size: 13px; color: var(--home-faint); padding-left: 6px; }
+.composer-hint { font-family: var(--home-mono); font-size: 12px; color: var(--home-faint); padding-left: 6px; }
 .quick { margin-top: 14px; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
-.chip-glass { padding: 6px 14px !important; border-radius: 999px; font-size: 13px; color: var(--home-text-1); background: var(--home-glass-soft) !important; border: 1px solid var(--home-glass-soft-line) !important; transition: background-color 160ms var(--home-ease), border-color 160ms var(--home-ease); }
-.chip-glass:hover { background: var(--home-mint-soft) !important; border-color: var(--home-mint-line) !important; }
+.chip-glass { display: inline-flex; align-items: center; padding: 6px 14px !important; border-radius: 10px; font-size: 12.5px; color: var(--home-text-1); background: var(--home-glass-soft) !important; border: 1px solid var(--home-glass-soft-line) !important; transition: background-color 160ms var(--home-ease), border-color 160ms var(--home-ease), transform 160ms var(--home-ease); }
+.chip-glass:hover { background: var(--home-mint-soft) !important; border-color: var(--home-mint-line) !important; transform: translateY(-1px); }
+
+/* pluggable harness runtimes */
+.harness-strip {
+  padding: 28px 30px;
+  border-radius: 22px;
+  background:
+    radial-gradient(60% 100% at 0% 0%, rgba(43, 207, 153, 0.09) 0%, transparent 62%),
+    var(--home-surface);
+  border: 1px solid var(--home-line);
+}
+.harness-head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 20px;
+}
+.mono-eyebrow {
+  font-family: var(--home-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--home-accent-text);
+}
+.harness-head h2 {
+  margin: 0;
+  font-size: clamp(19px, 1.9vw, 24px);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+.harness-head p {
+  margin: 0;
+  font-size: 14px;
+  color: var(--home-muted);
+}
+.harness-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+.harness-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 18px;
+  border-radius: 15px;
+  background: var(--home-inset);
+  border: 1px solid var(--home-line);
+  transition: border-color 180ms var(--home-ease), transform 180ms var(--home-ease), box-shadow 180ms var(--home-ease);
+}
+.harness-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--home-mint-line);
+  box-shadow: var(--home-card-hover-shadow);
+}
+.harness-card.tone-mint {
+  border-color: var(--home-mint-line);
+  background: radial-gradient(110% 100% at 100% 0%, rgba(43, 207, 153, 0.1) 0%, var(--home-inset) 65%);
+}
+.harness-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.harness-name {
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--home-text);
+}
+.harness-pill {
+  font-family: var(--home-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+  background: var(--home-surface-2);
+  border: 1px solid var(--home-line-2);
+  color: var(--home-text-2);
+}
+.harness-card.tone-mint .harness-pill {
+  background: var(--home-mint-soft);
+  border-color: var(--home-mint-line);
+  color: var(--home-accent-text);
+}
+.harness-card.tone-cyan .harness-pill {
+  background: var(--home-cyan-soft);
+  border-color: var(--home-cyan-line);
+  color: var(--home-cyan);
+}
+.harness-card.tone-violet .harness-pill {
+  background: rgba(167, 139, 250, 0.14);
+  border-color: rgba(167, 139, 250, 0.36);
+  color: #c4b5fd;
+}
+.harness-card.tone-amber .harness-pill {
+  background: var(--home-chip-amber-bg);
+  border-color: var(--home-chip-amber-line);
+  color: var(--home-amber-text);
+}
+.harness-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--home-text-2);
+  flex: 1;
+}
+.harness-code {
+  display: inline-block;
+  align-self: flex-start;
+  font-family: var(--home-mono);
+  font-size: 11.5px;
+  color: var(--home-accent-text);
+  background: var(--home-surface-1);
+  border: 1px solid var(--home-line);
+  padding: 3px 8px;
+  border-radius: 7px;
+}
 .match { margin-top: 20px; padding: 18px 20px; border-radius: 20px; text-align: left; background: var(--home-panel-bg); border: 1px solid var(--home-glass-line); box-shadow: 0 24px 60px -30px var(--home-shadow); backdrop-filter: blur(22px); -webkit-backdrop-filter: blur(22px); }
 .match-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .match-note { margin: 6px 0 0; color: var(--home-muted); font-size: 13px; }
@@ -809,13 +1066,48 @@ const channels = computed(() => [
 .team-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .team-text strong { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .team-text span { font-size: 13px; color: var(--home-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.portrait { width: 200px; cursor: pointer; display: flex; flex-direction: column; gap: 2px; }
-.portrait-image { position: relative; aspect-ratio: 1 / 1; border-radius: 16px; overflow: hidden; background: var(--home-media-bg); margin-bottom: 8px; }
-.portrait-avatar { width: 100% !important; height: 100% !important; border-radius: 0 !important; transition: transform 400ms var(--home-ease); }
-.portrait-avatar :deep(img) { width: 100%; height: 100%; object-fit: cover; }
-.portrait:hover .portrait-avatar { transform: scale(1.05); }
-.portrait-chip { position: absolute; left: 10px; top: 10px; padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; background: rgba(10, 10, 10, 0.72); color: #fff; backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
-.portrait-overlay { position: absolute; inset: 0; display: flex; align-items: flex-end; justify-content: center; padding: 14px; background: linear-gradient(180deg, rgba(0, 0, 0, 0) 45%, rgba(0, 0, 0, 0.72) 100%); opacity: 0; transition: opacity 220ms var(--home-ease); }
+.portrait { width: 224px; cursor: pointer; display: flex; flex-direction: column; gap: 4px; }
+.portrait-image {
+  position: relative;
+  height: 146px;
+  border-radius: 16px;
+  overflow: hidden;
+  background:
+    radial-gradient(var(--home-dot-grid) 1px, transparent 1px) 0 0 / 16px 16px,
+    var(--home-surface);
+  border: 1px solid var(--home-line);
+  margin-bottom: 6px;
+  transition: border-color 200ms var(--home-ease), box-shadow 200ms var(--home-ease);
+}
+.portrait:hover .portrait-image {
+  border-color: var(--home-mint-line);
+  box-shadow: var(--home-card-hover-shadow);
+}
+.blueprint-stage {
+  height: 100%;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+.blueprint-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.blueprint-spec {
+  font-family: var(--home-mono);
+  font-size: 11px;
+  color: var(--home-muted);
+  background: var(--home-inset);
+  border: 1px solid var(--home-line);
+  border-radius: 7px;
+  padding: 3px 8px;
+  align-self: flex-start;
+}
+.portrait-chip { padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 600; background: var(--home-surface-2); border: 1px solid var(--home-line-2); color: var(--home-text-2); }
+.portrait-overlay { position: absolute; inset: 0; display: flex; align-items: flex-end; justify-content: center; padding: 14px; background: linear-gradient(180deg, rgba(7, 11, 10, 0.08) 35%, rgba(7, 11, 10, 0.86) 100%); opacity: 0; transition: opacity 220ms var(--home-ease); }
 .portrait:hover .portrait-overlay, .portrait:focus-within .portrait-overlay { opacity: 1; }
 .portrait strong, .work strong { font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .portrait > span, .work > span { font-size: 13px; color: var(--home-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -856,6 +1148,7 @@ const channels = computed(() => [
 }
 @media (max-width: 1100px) {
   .trust { grid-template-columns: 1fr; }
+  .harness-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 767px) {
   .container { padding: 0 16px; }
@@ -874,8 +1167,9 @@ const channels = computed(() => [
   .promo, .custom { flex-direction: column; align-items: flex-start; }
   /* The header CTA already invites sign-up; a floating card would cover the first screen on phones. */
   .perk { display: none; }
-  .trust, .custom { padding: 24px; }
-  .portrait { width: 168px; }
+  .trust, .custom, .harness-strip { padding: 24px; }
+  .harness-grid { grid-template-columns: 1fr; }
+  .portrait { width: 200px; }
   .work { width: 160px; }
   .match-list li { flex-wrap: wrap; }
 }

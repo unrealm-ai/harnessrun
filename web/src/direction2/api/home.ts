@@ -258,16 +258,16 @@ export function stageChatDraft(workspace: string, agentId: string, text: string)
   try { sessionStore()?.setItem(`harnessrun:template-trial:${workspace}:${agentId}`, text.trim()); } catch { /* storage unavailable */ }
 }
 
-export const SELF_HOST_COMMAND = 'git clone https://github.com/unrealm-ai/harnessrun.git && cd kikonow && ./start.sh';
+export const SELF_HOST_COMMAND = 'git clone https://github.com/unrealm-ai/harnessrun.git && cd harnessrun && ./start.sh';
 
 export type HomeHeroVariant = 'wall' | 'backdrop';
 
-/** Homepage colour theme. Light is the default; an explicit choice is remembered on this device. */
+/** Homepage colour theme. Dark obsidian is the default; an explicit choice is remembered on this device. */
 export type HomeTheme = 'dark' | 'light';
 const THEME_KEY = 'harnessrun:home-theme';
 
 export function readHomeTheme(): HomeTheme {
-  try { return typeof localStorage !== 'undefined' && localStorage.getItem(THEME_KEY) === 'dark' ? 'dark' : 'light'; } catch { return 'light'; }
+  try { return typeof localStorage !== 'undefined' && localStorage.getItem(THEME_KEY) === 'light' ? 'light' : 'dark'; } catch { return 'dark'; }
 }
 
 export function saveHomeTheme(theme: HomeTheme): void {

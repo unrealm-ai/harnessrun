@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import D2EmployeeAvatar from '../../components/D2EmployeeAvatar.vue';
+import AgentTechBadge from './AgentTechBadge.vue';
 import { useI18n } from '../../i18n';
 import { getIndustryDef } from '../../constants/market-taxonomy';
 import type { HomeTemplate, HomeTheme } from '../../api/home';
@@ -27,7 +27,7 @@ const industry = computed(() => {
             <button type="button" class="close" :aria-label="t('home.drawer.close')" @click="emit('close')">✕</button>
           </div>
           <div class="identity">
-            <D2EmployeeAvatar :name="template.name" :preset="template.avatar" :identity-key="template.id" size="xl" rounded="square" class="avatar" />
+            <AgentTechBadge :identity="template.key || template.id" :name="template.name" size="xl" pulse class="avatar" />
             <div class="identity-text">
               <h3>{{ template.name }}</h3>
               <p>{{ [industry, template.source === 'official' ? t('home.market.scopeOfficial') : t('home.market.scopeWorkspace')].filter(Boolean).join(' · ') }}</p>

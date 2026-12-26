@@ -2,13 +2,15 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { useI18n, type MessageKey } from '../../i18n';
 import type { HomeTemplate, ScenarioKey } from '../../api/home';
-import { isWarmPeachAvatar, resolveD2AvatarUrl, resolveDistinctTemplateAvatars, resolveTemplateAvatarPreset } from '../../types';
+import { isWarmPeachAvatar, resolveDistinctTemplateAvatars, resolveTemplateAvatarPreset } from '../../types';
+import AgentTechBadge from './AgentTechBadge.vue';
 
 export interface HeroOrbitEmployee {
   id: string;
   name: string;
   fullName: string;
   avatar: string;
+  runtimeTag: string;
   template?: HomeTemplate | undefined;
   scenario?: ScenarioKey | undefined;
   hirePrompt?: string | undefined;
@@ -38,6 +40,27 @@ const EN_SHORT_LABEL: Record<string, MessageKey> = {
   'feedback-analyst': 'home.orbit.short.feedbackAnalyst',
   'release-assistant': 'home.orbit.short.releaseAssistant',
 };
+
+const RUNTIME_TAGS: Record<string, string> = {
+  'business-analyst': 'pi-rpc',
+  'market-reporter': 'mcp · cron',
+  'meeting-coordinator': 'im · tasks',
+  'content-editor': 'media · mcp',
+  'customer-followup': 'crm · hook',
+  'feedback-analyst': 'nlp · pipe',
+  'release-assistant': 'git · ci',
+  'support-agent': 'hitl · ops',
+  'finance-ops': 'xls · sql',
+  'sre-oncall': 'trace · ops',
+  'legal-reviewer': 'doc · gate',
+  'project-ops': 'cron · ops',
+};
+
+const FALLBACK_TAGS = ['pi-rpc', 'podman', 'mcp', 'skills', 'rootless', 'hitl'] as const;
+
+function runtimeTagFor(id: string, idx: number): string {
+  return RUNTIME_TAGS[id] || FALLBACK_TAGS[idx % FALLBACK_TAGS.length]!;
+}
 
 interface CuratedRole {
   id: string;
@@ -89,11 +112,13 @@ const employees = computed<HeroOrbitEmployee[]>(() => {
   for (let i = 0; i < slice.length; i++) {
     const item = slice[i]!;
     const avatar = resolvedAvatars[i]!;
+    const id = item.key || item.id;
     list.push({
-      id: item.key || item.id,
+      id,
       name: shortName(item),
       fullName: item.name,
       avatar,
+      runtimeTag: runtimeTagFor(id, i),
       template: avatar === item.avatar ? item : { ...item, avatar },
     });
     usedAvatars.add(avatar);
@@ -108,6 +133,7 @@ const employees = computed<HeroOrbitEmployee[]>(() => {
       name: label,
       fullName: label,
       avatar,
+      runtimeTag: runtimeTagFor(role.id, list.length),
       scenario: role.scenario,
       hirePrompt: t(role.hirePromptKey),
     });
@@ -121,7 +147,6 @@ const employees = computed<HeroOrbitEmployee[]>(() => {
 type DepthTier = 'near' | 'mid' | 'far';
 
 interface ConstellationSlot {
-  /** Normalized position within the centered 1360x760 constellation field. */
   nx: number;
   ny: number;
   depth: DepthTier;
@@ -135,27 +160,22 @@ interface ConstellationSlot {
   parallax: number;
 }
 
-/**
- * Asymmetrical 3-plane depth canopy inspired by Skydive's spatial agent canvas:
- * all 12 employees hover gently in the upper sky and upper-mid flanks with independent micro-motion,
- * leaving the lower canvas completely open beneath the floating command composer.
- */
 const SLOTS: readonly ConstellationSlot[] = [
-  // Top sky tier (6 employees across near / mid / far depth planes)
-  { nx: 0.10, ny: 0.16, depth: 'mid', scale: 0.92, ampX: 4.5, ampY: 6.5, freqX: 0.44, freqY: 0.59, phaseX: 1.5, phaseY: 3.2, parallax: 7 },
-  { nx: 0.25, ny: 0.14, depth: 'near', scale: 1.06, ampX: 5.0, ampY: 8.0, freqX: 0.42, freqY: 0.68, phaseX: 0.4, phaseY: 1.1, parallax: 12 },
-  { nx: 0.41, ny: 0.11, depth: 'far', scale: 0.82, ampX: 3.0, ampY: 5.0, freqX: 0.35, freqY: 0.56, phaseX: 2.1, phaseY: 0.3, parallax: 4 },
-  { nx: 0.575, ny: 0.135, depth: 'mid', scale: 0.93, ampX: 4.0, ampY: 6.5, freqX: 0.48, freqY: 0.62, phaseX: 3.7, phaseY: 2.4, parallax: 7 },
-  { nx: 0.735, ny: 0.125, depth: 'near', scale: 1.07, ampX: 5.0, ampY: 8.0, freqX: 0.39, freqY: 0.72, phaseX: 5.1, phaseY: 4.0, parallax: 12 },
-  { nx: 0.895, ny: 0.175, depth: 'mid', scale: 0.92, ampX: 4.5, ampY: 6.5, freqX: 0.41, freqY: 0.64, phaseX: 3.3, phaseY: 0.8, parallax: 7 },
+  // Top sky tier (6 nodes)
+  { nx: 0.095, ny: 0.16, depth: 'mid', scale: 0.93, ampX: 4.0, ampY: 6.0, freqX: 0.44, freqY: 0.59, phaseX: 1.5, phaseY: 3.2, parallax: 7 },
+  { nx: 0.25, ny: 0.135, depth: 'near', scale: 1.03, ampX: 4.5, ampY: 7.0, freqX: 0.42, freqY: 0.68, phaseX: 0.4, phaseY: 1.1, parallax: 11 },
+  { nx: 0.415, ny: 0.11, depth: 'far', scale: 0.86, ampX: 3.0, ampY: 4.5, freqX: 0.35, freqY: 0.56, phaseX: 2.1, phaseY: 0.3, parallax: 4 },
+  { nx: 0.585, ny: 0.12, depth: 'mid', scale: 0.93, ampX: 3.8, ampY: 6.0, freqX: 0.48, freqY: 0.62, phaseX: 3.7, phaseY: 2.4, parallax: 7 },
+  { nx: 0.745, ny: 0.13, depth: 'near', scale: 1.04, ampX: 4.5, ampY: 7.0, freqX: 0.39, freqY: 0.72, phaseX: 5.1, phaseY: 4.0, parallax: 11 },
+  { nx: 0.905, ny: 0.17, depth: 'mid', scale: 0.93, ampX: 4.0, ampY: 6.0, freqX: 0.41, freqY: 0.64, phaseX: 3.3, phaseY: 0.8, parallax: 7 },
 
-  // Second upper-mid tier (6 employees framing the upper flanks & inner depth pockets; none at the bottom)
-  { nx: 0.175, ny: 0.365, depth: 'near', scale: 1.05, ampX: 5.0, ampY: 7.5, freqX: 0.46, freqY: 0.66, phaseX: 2.9, phaseY: 5.2, parallax: 11 },
-  { nx: 0.32, ny: 0.325, depth: 'far', scale: 0.80, ampX: 3.0, ampY: 5.0, freqX: 0.33, freqY: 0.52, phaseX: 4.4, phaseY: 1.8, parallax: 4 },
-  { nx: 0.67, ny: 0.33, depth: 'far', scale: 0.80, ampX: 3.0, ampY: 5.0, freqX: 0.36, freqY: 0.54, phaseX: 5.6, phaseY: 3.9, parallax: 4 },
-  { nx: 0.83, ny: 0.375, depth: 'near', scale: 1.05, ampX: 5.0, ampY: 7.5, freqX: 0.43, freqY: 0.70, phaseX: 1.9, phaseY: 4.7, parallax: 11 },
-  { nx: 0.085, ny: 0.56, depth: 'mid', scale: 0.91, ampX: 4.0, ampY: 6.0, freqX: 0.37, freqY: 0.61, phaseX: 0.9, phaseY: 2.7, parallax: 6 },
-  { nx: 0.915, ny: 0.55, depth: 'mid', scale: 0.91, ampX: 4.0, ampY: 6.0, freqX: 0.38, freqY: 0.58, phaseX: 4.8, phaseY: 1.5, parallax: 6 },
+  // Upper-mid flanks (6 nodes framing the central command composer)
+  { nx: 0.165, ny: 0.365, depth: 'near', scale: 1.02, ampX: 4.5, ampY: 6.5, freqX: 0.46, freqY: 0.66, phaseX: 2.9, phaseY: 5.2, parallax: 10 },
+  { nx: 0.315, ny: 0.315, depth: 'far', scale: 0.84, ampX: 2.8, ampY: 4.5, freqX: 0.33, freqY: 0.52, phaseX: 4.4, phaseY: 1.8, parallax: 4 },
+  { nx: 0.685, ny: 0.32, depth: 'far', scale: 0.84, ampX: 2.8, ampY: 4.5, freqX: 0.36, freqY: 0.54, phaseX: 5.6, phaseY: 3.9, parallax: 4 },
+  { nx: 0.835, ny: 0.37, depth: 'near', scale: 1.02, ampX: 4.5, ampY: 6.5, freqX: 0.43, freqY: 0.70, phaseX: 1.9, phaseY: 4.7, parallax: 10 },
+  { nx: 0.085, ny: 0.565, depth: 'mid', scale: 0.92, ampX: 3.8, ampY: 5.5, freqX: 0.37, freqY: 0.61, phaseX: 0.9, phaseY: 2.7, parallax: 6 },
+  { nx: 0.915, ny: 0.555, depth: 'mid', scale: 0.92, ampX: 3.8, ampY: 5.5, freqX: 0.38, freqY: 0.58, phaseX: 4.8, phaseY: 1.5, parallax: 6 },
 ];
 
 const stageRef = ref<HTMLElement>();
@@ -164,7 +184,6 @@ const stageHeight = ref(760);
 const hoveredId = ref<string | null>(null);
 const pointerX = ref(0);
 const pointerY = ref(0);
-// Per-card integrated clock and damped scale so hover glides cards forward and coasts them to rest.
 const cardClocks = ref<number[]>(SLOTS.map(() => 0));
 const cardScales = ref<number[]>(SLOTS.map(slot => slot.scale));
 
@@ -174,7 +193,6 @@ const placedEmployees = computed(() => {
   const list = employees.value;
   const w = stageWidth.value;
   const h = stageHeight.value;
-  // Cap the constellation field width so ultrawide monitors keep the team framed tightly around the center.
   const fieldW = Math.min(1380, w);
   const offsetX = (w - fieldW) / 2;
   const px = pointerX.value;
@@ -245,7 +263,7 @@ function tick(now: number) {
         }
       }
 
-      const targetScale = hovered ? Math.max(slot.scale + 0.09, 1.09) : slot.scale;
+      const targetScale = hovered ? Math.max(slot.scale + 0.08, 1.07) : slot.scale;
       const prevScale = nextScales[i] ?? slot.scale;
       if (Math.abs(targetScale - prevScale) > 0.0005) {
         nextScales[i] = prevScale + (targetScale - prevScale) * hoverEase;
@@ -325,13 +343,14 @@ onUnmounted(() => {
   <div ref="stageRef" class="employee-orbit" :class="{ 'is-compact': isCompact, 'is-dimmed': paused }" :aria-label="t('home.orbit.aria')" role="group">
     <div class="orbit-halo" aria-hidden="true" />
 
-    <!-- Desktop: 3D depth-layered floating AI employee constellation -->
+    <!-- Desktop: 3D depth-layered floating Agent Blueprint nodes -->
     <div v-if="!isCompact" class="orbit-ring">
       <article
         v-for="item in placedEmployees"
         :key="item.employee.id"
         class="orbit-card"
         :class="[`is-${item.depth}`, { 'is-hovered': item.hovered }]"
+        :data-agent-id="item.employee.id"
         :style="{ transform: `translate3d(${item.x.toFixed(1)}px, ${item.y.toFixed(1)}px, 0) translate(-50%, -50%) scale(${item.scale.toFixed(3)})` }"
         @mouseenter="hoveredId = item.employee.id"
         @mouseleave="hoveredId = hoveredId === item.employee.id ? null : hoveredId"
@@ -345,8 +364,9 @@ onUnmounted(() => {
           :aria-label="t('home.orbit.previewAria', { name: item.employee.fullName })"
           @click="emit('preview', item.employee)"
         >
-          <span class="orbit-frame">
-            <img :src="resolveD2AvatarUrl(item.employee.avatar)" :alt="item.employee.fullName" width="88" height="88" loading="eager" />
+          <span class="orbit-card-top">
+            <AgentTechBadge :identity="item.employee.id" :name="item.employee.fullName" size="sm" pulse />
+            <span class="orbit-spec">{{ item.employee.runtimeTag }}</span>
           </span>
           <span class="orbit-name">{{ item.employee.name }}</span>
         </button>
@@ -361,9 +381,9 @@ onUnmounted(() => {
       </article>
     </div>
 
-    <!-- Tablet / Mobile: clean horizontally swipeable employee showcase directly under the hero -->
+    <!-- Tablet / Mobile: horizontally swipeable Agent Blueprint rail -->
     <div v-else class="orbit-strip">
-      <article v-for="employee in employees" :key="employee.id" class="orbit-card is-inline">
+      <article v-for="employee in employees" :key="employee.id" class="orbit-card is-inline" :data-agent-id="employee.id">
         <button
           type="button"
           class="orbit-portrait-btn"
@@ -371,8 +391,9 @@ onUnmounted(() => {
           :aria-label="t('home.orbit.previewAria', { name: employee.fullName })"
           @click="emit('preview', employee)"
         >
-          <span class="orbit-frame">
-            <img :src="resolveD2AvatarUrl(employee.avatar)" :alt="employee.fullName" width="80" height="80" loading="lazy" />
+          <span class="orbit-card-top">
+            <AgentTechBadge :identity="employee.id" :name="employee.fullName" size="sm" pulse />
+            <span class="orbit-spec">{{ employee.runtimeTag }}</span>
           </span>
           <span class="orbit-name">{{ employee.name }}</span>
         </button>
@@ -398,7 +419,7 @@ onUnmounted(() => {
   transition: opacity 240ms var(--home-ease);
 }
 .employee-orbit.is-dimmed .orbit-ring {
-  opacity: 0.38;
+  opacity: 0.32;
 }
 .orbit-halo {
   position: absolute;
@@ -417,80 +438,79 @@ onUnmounted(() => {
   position: absolute;
   top: 0;
   left: 0;
-  width: 108px;
+  width: 142px;
+  padding: 10px 10px 9px;
+  border-radius: 15px;
+  background: var(--home-glass-bg);
+  border: 1px solid var(--home-orbit-frame-line);
+  backdrop-filter: blur(14px) saturate(140%);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  box-shadow: var(--home-orbit-shadow);
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: stretch;
+  gap: 8px;
   pointer-events: auto;
   will-change: transform;
-  transition: opacity 240ms var(--home-ease);
+  transition: opacity 240ms var(--home-ease), border-color 220ms var(--home-ease), box-shadow 260ms var(--home-ease);
 }
 .orbit-card.is-far {
   z-index: 2;
-  opacity: 0.84;
+  opacity: 0.78;
 }
 .orbit-card.is-mid {
   z-index: 3;
-  opacity: 0.94;
+  opacity: 0.92;
 }
 .orbit-card.is-near {
   z-index: 5;
   opacity: 1;
+  box-shadow: var(--home-orbit-shadow-near);
 }
 .orbit-card.is-hovered,
+.orbit-card:hover,
 .orbit-card:focus-within {
   z-index: 28;
   opacity: 1;
+  border-color: var(--home-mint-line);
+  box-shadow: var(--home-orbit-shadow-hover);
 }
 
 .orbit-portrait-btn {
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: stretch;
+  gap: 7px;
   width: 100%;
-  text-align: center;
+  text-align: left;
   cursor: pointer;
 }
 
-.orbit-frame {
-  display: block;
-  width: 86px;
-  height: 86px;
-  border-radius: 17px;
+.orbit-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.orbit-spec {
+  font-family: var(--home-mono);
+  font-size: 9.5px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  color: var(--home-muted);
+  background: var(--home-inset);
+  border: 1px solid var(--home-line);
+  border-radius: 6px;
+  padding: 2px 5px;
+  white-space: nowrap;
   overflow: hidden;
-  background: var(--home-surface);
-  box-shadow: var(--home-orbit-shadow);
-  outline: 1px solid var(--home-orbit-frame-line);
-  outline-offset: -1px;
-  transition: transform 280ms var(--home-ease), box-shadow 280ms var(--home-ease), outline-color 220ms var(--home-ease);
-}
-.orbit-card.is-near .orbit-frame {
-  box-shadow: var(--home-orbit-shadow-near);
-}
-.orbit-frame img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: center 18%;
-  display: block;
-  transition: transform 360ms var(--home-ease);
-}
-.orbit-card.is-hovered .orbit-frame,
-.orbit-card:hover .orbit-frame,
-.orbit-card:focus-within .orbit-frame {
-  transform: translateY(-4px);
-  box-shadow: var(--home-orbit-shadow-hover);
-  outline-color: var(--home-mint-line);
-}
-.orbit-card.is-hovered .orbit-frame img,
-.orbit-card:hover .orbit-frame img {
-  transform: scale(1.05);
+  text-overflow: ellipsis;
+  max-width: 82px;
 }
 
 .orbit-name {
-  margin-top: 6px;
-  max-width: 108px;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   line-height: 1.25;
   color: var(--home-text-1);
@@ -506,12 +526,11 @@ onUnmounted(() => {
 }
 
 .orbit-hire {
-  margin-top: 4px;
-  height: 25px;
-  padding: 0 13px !important;
-  border-radius: 999px;
-  font-size: 11.5px;
-  font-weight: 700;
+  height: 24px;
+  padding: 0 10px !important;
+  border-radius: 8px;
+  font-size: 11px;
+  font-weight: 600;
   line-height: 1;
   white-space: nowrap;
   display: inline-flex;
@@ -520,7 +539,6 @@ onUnmounted(() => {
   background: var(--home-orbit-cta-bg) !important;
   color: var(--home-orbit-cta-text) !important;
   border: 1px solid var(--home-orbit-cta-line) !important;
-  box-shadow: 0 2px 8px -3px var(--home-shadow);
   transition: background-color 180ms var(--home-ease), color 180ms var(--home-ease), border-color 180ms var(--home-ease), transform 180ms var(--home-ease), box-shadow 180ms var(--home-ease);
 }
 .orbit-card.is-hovered .orbit-hire,
@@ -548,7 +566,7 @@ onUnmounted(() => {
   position: relative;
   z-index: 2;
   display: flex;
-  gap: 14px;
+  gap: 12px;
   overflow-x: auto;
   scroll-snap-type: x proximity;
   padding: 8px 16px 12px;
@@ -563,39 +581,24 @@ onUnmounted(() => {
   top: auto;
   left: auto;
   flex: none;
-  width: 98px;
+  width: 138px;
   opacity: 1;
   scroll-snap-align: center;
   transform: none;
 }
-.orbit-card.is-inline .orbit-frame {
-  width: 78px;
-  height: 78px;
-  border-radius: 15px;
-}
-.orbit-card.is-inline .orbit-name {
-  max-width: 98px;
-}
 
 @media (max-width: 1259px) {
   .orbit-card:not(.is-inline) {
-    width: 98px;
-  }
-  .orbit-card:not(.is-inline) .orbit-frame {
-    width: 76px;
-    height: 76px;
-    border-radius: 15px;
+    width: 130px;
+    padding: 8px 9px;
   }
   .orbit-card:not(.is-inline) .orbit-name {
-    max-width: 98px;
-    font-size: 11px;
+    font-size: 11.5px;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .orbit-card,
-  .orbit-frame,
-  .orbit-frame img,
   .orbit-hire,
   .orbit-name,
   .orbit-ring {

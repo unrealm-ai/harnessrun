@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useMessage } from 'naive-ui';
-import D2EmployeeAvatar from '../../components/D2EmployeeAvatar.vue';
 import HomeTopBar from './HomeTopBar.vue';
 import HomeFooter from './HomeFooter.vue';
 import HomeTemplateDrawer from './HomeTemplateDrawer.vue';
+import AgentTechBadge from './AgentTechBadge.vue';
 import { useI18n } from '../../i18n';
 import {
   CORE_MARKET_INDUSTRIES,
@@ -494,6 +494,7 @@ onUnmounted(() => {
         <div class="masthead-wash" aria-hidden="true" />
         <div class="container masthead-inner">
           <div class="masthead-copy">
+            <span class="masthead-eyebrow">{{ t('home.plaza.eyebrow') }}</span>
             <h1>{{ t('home.plaza.title') }}</h1>
             <p class="masthead-sub">{{ t('home.plaza.sub') }}</p>
             <p class="masthead-meta tabular">
@@ -511,7 +512,7 @@ onUnmounted(() => {
                 :aria-label="t('home.orbit.previewAria', { name: item.name })"
                 @click="openDrawer(item)"
               >
-                <D2EmployeeAvatar :name="item.name" :preset="item.avatar" :identity-key="item.id" size="lg" rounded="square" class="parade-avatar" />
+                <AgentTechBadge :identity="item.key || item.id" :name="item.name" size="lg" pulse class="parade-avatar" />
               </button>
             </div>
             <button v-if="canManageAny" type="button" class="manage-link" @click="emit('navigate', 'templates')">
@@ -714,21 +715,25 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <!-- Employee Showcase Cards -->
+        <!-- Agent Blueprint Cards -->
         <div v-else class="emp-grid">
           <article
             v-for="item in visibleItems"
             :key="item.id"
             class="emp-card"
             data-testid="plaza-employee-card"
+            :data-template-key="item.key || item.id"
             @click="onCardClick($event, item)"
           >
             <div class="emp-card-head">
               <div class="emp-portrait">
-                <D2EmployeeAvatar :name="item.name" :preset="item.avatar" :identity-key="item.id" size="xl" rounded="square" class="emp-avatar" />
+                <AgentTechBadge :identity="item.key || item.id" :name="item.name" size="lg" pulse class="emp-avatar" />
               </div>
               <div class="emp-identity">
-                <h3>{{ item.name }}</h3>
+                <div class="emp-title-row">
+                  <h3>{{ item.name }}</h3>
+                  <span class="emp-source-pill">{{ item.source === 'official' ? 'OFFICIAL' : 'WORKSPACE' }}</span>
+                </div>
                 <p v-if="itemMetaLine(item)" class="emp-meta">{{ itemMetaLine(item) }}</p>
                 <p class="emp-role">{{ item.role }}</p>
               </div>
@@ -825,7 +830,19 @@ onUnmounted(() => {
   position: absolute;
   inset: -64px 0 0;
   pointer-events: none;
-  background: var(--home-plaza-wash);
+  background:
+    var(--home-plaza-wash),
+    radial-gradient(var(--home-dot-grid) 1px, transparent 1px) 0 0 / 22px 22px;
+}
+.masthead-eyebrow {
+  display: inline-block;
+  margin-bottom: 10px;
+  font-family: var(--home-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--home-accent-text);
 }
 .masthead-inner {
   position: relative;
@@ -850,7 +867,8 @@ onUnmounted(() => {
 }
 .masthead-meta {
   margin: 8px 0 0;
-  font-size: 13px;
+  font-family: var(--home-mono);
+  font-size: 12.5px;
   color: var(--home-muted);
 }
 .masthead-right {
@@ -1215,26 +1233,17 @@ onUnmounted(() => {
 }
 .emp-portrait {
   flex: none;
-  width: 76px;
-  height: 76px;
-  border-radius: 18px;
-  overflow: hidden;
-  background: var(--home-portrait-bg);
-  border: 1px solid var(--home-line);
+  width: 56px;
+  height: 56px;
+  border-radius: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 .emp-avatar {
-  width: 100% !important;
-  height: 100% !important;
-  border-radius: 0 !important;
-  border: 0 !important;
-  background: transparent !important;
-  transition: transform 320ms var(--home-ease);
-}
-.emp-avatar :deep(img) {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: center 18%;
+  width: 56px !important;
+  height: 56px !important;
+  transition: transform 280ms var(--home-ease);
 }
 .emp-card:hover .emp-avatar { transform: scale(1.06); }
 .emp-identity {
@@ -1243,6 +1252,24 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 3px;
+}
+.emp-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.emp-source-pill {
+  flex: none;
+  font-family: var(--home-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  color: var(--home-accent-text);
+  background: var(--home-mint-soft);
+  border: 1px solid var(--home-mint-line);
+  border-radius: 6px;
+  padding: 2px 6px;
 }
 .emp-identity h3 {
   margin: 0;
@@ -1320,7 +1347,8 @@ onUnmounted(() => {
 }
 .emp-cap-summary {
   min-width: 0;
-  font-size: 13px;
+  font-family: var(--home-mono);
+  font-size: 12px;
   color: var(--home-muted);
   overflow: hidden;
   text-overflow: ellipsis;

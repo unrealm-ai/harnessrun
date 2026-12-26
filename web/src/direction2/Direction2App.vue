@@ -3,6 +3,7 @@ import { ref, computed, onMounted, onUnmounted, watch, provide, nextTick } from 
 import {
   NConfigProvider, NMessageProvider, NDialogProvider, NButton,
   NInput, NPopover, NAlert, NModal, NSkeleton, NTooltip,
+  darkTheme,
   type InputInst
 } from 'naive-ui';
 import HomeDashboard from './views/HomeDashboard.vue';
@@ -1049,7 +1050,7 @@ function openApproval(id: string) {
 </script>
 
 <template>
-  <NConfigProvider :locale="naiveLocale" :date-locale="naiveDateLocale" :theme-overrides="d2ThemeOverrides">
+  <NConfigProvider :theme="darkTheme" :locale="naiveLocale" :date-locale="naiveDateLocale" :theme-overrides="d2ThemeOverrides">
     <NDialogProvider>
     <NMessageProvider placement="top-right" :container-style="{ top: isWorkbenchFullscreen ? '14px' : '56px' }">
       <InvitationView v-if="realPlatform && invitationToken" :token="invitationToken" :user="currentUser" @authenticated="handleAuthenticated" @session-invalidated="invalidateLocalSession" @completed="invitationCompleted" @signout="performLogout" />
@@ -1636,7 +1637,7 @@ function openApproval(id: string) {
         <!-- 全局统一未保存草稿离开守卫弹窗 -->
         <NModal v-model:show="showShellUnsavedModal" preset="card" :title="t('shell.unsaved.title')" style="width: min(480px, 94vw);">
           <div>
-            <p style="margin-bottom: 12px; color: #334155; line-height: 1.6;">
+            <p style="margin-bottom: 12px; color: var(--id-text-secondary); line-height: 1.6;">
               {{ getUnsavedDraftBody() }}
             </p>
           </div>
@@ -1771,16 +1772,17 @@ function openApproval(id: string) {
   font-weight: 800;
   letter-spacing: 0.11em;
   line-height: 1.02;
-  color: #141413;
+  color: var(--id-text-primary);
 }
 .platform-tag {
   display: block;
+  font-family: var(--id-font-mono);
   font-size: 10px;
   font-weight: 500;
   letter-spacing: 0.04em;
   line-height: 1.1;
   background: transparent;
-  color: #857F78;
+  color: var(--id-text-muted);
   padding: 0;
   margin: 0;
   white-space: nowrap;
@@ -1801,9 +1803,9 @@ function openApproval(id: string) {
   width: 100%;
   height: 40px;
   background: var(--id-bg-surface);
-  border: 1px solid #DFDDD6;
+  border: 1px solid var(--id-border-subtle);
   border-radius: var(--id-radius-pill);
-  box-shadow: 0 2px 10px rgba(28, 25, 23, 0.04);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.32);
   display: flex;
   align-items: center;
   padding: 3px 4px 3px 10px;
@@ -1811,8 +1813,8 @@ function openApproval(id: string) {
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 .omnibar-shell:focus-within {
-  border-color: var(--id-border-strong);
-  box-shadow: 0 3px 14px rgba(28, 25, 23, 0.07);
+  border-color: var(--id-accent-border);
+  box-shadow: 0 0 0 2px var(--id-accent-soft), 0 4px 16px rgba(0, 0, 0, 0.45);
 }
 .global-search {
   flex: 1;
@@ -1837,7 +1839,7 @@ function openApproval(id: string) {
   font-size: 11px;
   line-height: 1.1;
   color: var(--id-text-muted);
-  background: #F5F4F0;
+  background: var(--id-bg-muted);
   border: 1px solid var(--id-border-subtle);
   border-radius: 5px;
   padding: 2px 6px;
@@ -1918,11 +1920,11 @@ function openApproval(id: string) {
   gap: 7px;
   height: 34px;
   background: var(--id-bg-surface);
-  border: 1px solid #DFDDD6;
+  border: 1px solid var(--id-border-subtle);
   padding: 0 12px;
   border-radius: 999px;
   cursor: pointer;
-  box-shadow: 0 1px 2px rgba(28, 25, 23, 0.03);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
   transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
 }
 .reminder-pill-btn:hover {
@@ -1935,12 +1937,12 @@ function openApproval(id: string) {
 }
 .reminder-pill-btn.has-pending {
   padding: 0 8px 0 12px;
-  background: linear-gradient(135deg, #FFFBEB 0%, #FEF3C7 100%);
-  border-color: #F59E0B;
-  box-shadow: 0 2px 8px rgba(245, 158, 11, 0.16);
+  background: var(--id-status-warning-soft);
+  border-color: var(--id-status-warning-border);
+  box-shadow: 0 2px 10px rgba(245, 158, 11, 0.18);
 }
 .reminder-pill-btn.has-pending:hover {
-  background: linear-gradient(135deg, #FEF3C7 0%, #FDE68A 100%);
+  background: rgba(245, 158, 11, 0.22);
 }
 .reminder-dot {
   width: 7px;
@@ -1961,12 +1963,12 @@ function openApproval(id: string) {
   color: var(--id-text-secondary);
 }
 .reminder-pill-btn.has-pending .reminder-text {
-  color: #92400E;
+  color: #FBBF24;
   font-weight: 600;
 }
 .badge-count {
   background: #F59E0B;
-  color: #FFFFFF;
+  color: #070B0A;
   font-size: 11px;
   font-weight: 700;
   line-height: 1.2;
@@ -1994,9 +1996,9 @@ function openApproval(id: string) {
 }
 .workbench-popout-btn:hover {
   background: var(--id-bg-surface);
-  border-color: rgba(28, 25, 23, 0.11);
+  border-color: var(--id-border-strong);
   color: var(--id-text-primary);
-  box-shadow: 0 1px 3px rgba(28, 25, 23, 0.06);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
 }
 .workbench-popout-btn:active {
   transform: scale(0.95);
@@ -2049,19 +2051,18 @@ function openApproval(id: string) {
   width: 42px;
   height: 42px;
   border-radius: 13px;
-  background: linear-gradient(145deg, #ECFDF5 0%, #D1FAE5 100%);
-  border: 1.5px solid #34D399;
+  background: linear-gradient(145deg, rgba(43, 207, 153, 0.18) 0%, rgba(16, 185, 129, 0.1) 100%);
+  border: 1.5px solid rgba(43, 207, 153, 0.55);
   box-shadow:
-    0 4px 12px -2px rgba(16, 185, 129, 0.2),
-    0 1px 3px rgba(16, 185, 129, 0.12),
-    inset 0 1px 0 rgba(255, 255, 255, 0.85);
+    0 4px 14px -2px rgba(43, 207, 153, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.1);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   position: relative;
   cursor: pointer;
   padding: 0;
-  color: #065F46;
+  color: var(--id-accent-primary);
   transition:
     transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
     box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1),
@@ -2070,19 +2071,18 @@ function openApproval(id: string) {
 .rail-kiko-anchor:hover {
   transform: translateY(-1px) scale(1.02);
   box-shadow:
-    0 6px 16px -3px rgba(16, 185, 129, 0.28),
-    0 2px 4px rgba(16, 185, 129, 0.14),
-    inset 0 1px 0 rgba(255, 255, 255, 0.92);
+    0 6px 18px -3px rgba(43, 207, 153, 0.32),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
 .rail-kiko-anchor:active {
   transform: scale(0.96);
 }
 .rail-kiko-anchor.active {
-  border-color: #059669;
+  border-color: #2BCF99;
   box-shadow:
-    0 0 0 2.5px rgba(16, 185, 129, 0.22),
-    0 5px 15px -2px rgba(16, 185, 129, 0.26),
-    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    0 0 0 2.5px rgba(43, 207, 153, 0.24),
+    0 6px 16px -2px rgba(43, 207, 153, 0.3),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
 .rail-kiko-anchor:focus-visible {
   outline: none;
@@ -2101,7 +2101,7 @@ function openApproval(id: string) {
 .rail-top-divider {
   width: 24px;
   height: 1px;
-  background: linear-gradient(90deg, transparent 0%, rgba(28, 25, 23, 0.15) 50%, transparent 100%);
+  background: linear-gradient(90deg, transparent 0%, var(--id-border-strong) 50%, transparent 100%);
   margin: 10px 0;
   flex-shrink: 0;
 }
@@ -2113,12 +2113,11 @@ function openApproval(id: string) {
   padding: 4px;
   gap: 3px;
   border-radius: 16px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.74) 0%, rgba(250, 249, 245, 0.56) 100%);
-  border: 1px solid rgba(28, 25, 23, 0.075);
+  background: var(--id-bg-surface);
+  border: 1px solid var(--id-border-subtle);
   box-shadow:
-    0 4px 16px -6px rgba(28, 25, 23, 0.08),
-    0 1px 2px rgba(28, 25, 23, 0.03),
-    inset 0 1px 0 rgba(255, 255, 255, 0.96);
+    0 8px 20px -8px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.04);
   align-items: center;
   justify-content: center;
 }
@@ -2268,13 +2267,10 @@ function openApproval(id: string) {
 }
 .rail-item:hover:not(.active) {
   --rail-icon-vivid: 1;
-  background: rgba(255, 255, 255, 0.94);
-  border-color: rgba(28, 25, 23, 0.08);
+  background: var(--id-bg-hover);
+  border-color: var(--id-border-subtle);
   color: var(--id-text-primary);
-  box-shadow:
-    0 3px 9px -2px rgba(28, 25, 23, 0.08),
-    0 1px 2px rgba(28, 25, 23, 0.04),
-    inset 0 1px 0 rgba(255, 255, 255, 0.98);
+  box-shadow: 0 3px 10px -2px rgba(0, 0, 0, 0.45);
 }
 .rail-item:active {
   transform: scale(0.95);
@@ -2286,14 +2282,13 @@ function openApproval(id: string) {
 }
 .rail-item.active {
   --rail-icon-vivid: 1;
-  background: linear-gradient(180deg, #FFFFFF 0%, var(--rail-accent-surface) 100%);
-  border-color: var(--rail-accent-ring);
+  background: linear-gradient(180deg, rgba(43, 207, 153, 0.16) 0%, rgba(43, 207, 153, 0.08) 100%);
+  border-color: var(--id-accent-border);
   color: var(--id-text-primary);
   font-weight: 600;
   box-shadow:
-    0 6px 14px -4px rgba(28, 25, 23, 0.11),
-    0 2px 7px -1px var(--rail-accent-shadow),
-    inset 0 1px 0 #FFFFFF;
+    0 6px 14px -4px rgba(0, 0, 0, 0.55),
+    0 0 0 1px rgba(43, 207, 153, 0.14);
 }
 .rail-icon {
   display: flex;
@@ -2317,20 +2312,20 @@ function openApproval(id: string) {
 }
 .d2-rail-nav.collapsed .rail-mcp-btn,
 .d2-rail-nav.collapsed .rail-community-btn {
-  background: rgba(255, 255, 255, 0.56);
-  border-color: rgba(28, 25, 23, 0.07);
-  box-shadow: 0 2px 6px -2px rgba(28, 25, 23, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  background: var(--id-bg-surface);
+  border-color: var(--id-border-subtle);
+  box-shadow: 0 2px 8px -2px rgba(0, 0, 0, 0.45);
 }
 .d2-rail-nav.collapsed .rail-mcp-btn:hover,
 .d2-rail-nav.collapsed .rail-mcp-btn.active {
-  background: linear-gradient(180deg, #FFFFFF 0%, var(--rail-accent-surface) 100%);
-  border-color: var(--rail-accent-ring);
-  box-shadow: 0 4px 12px -3px var(--rail-accent-shadow), inset 0 1px 0 #FFFFFF;
+  background: var(--id-bg-hover);
+  border-color: var(--id-accent-border);
+  box-shadow: 0 4px 12px -3px rgba(43, 207, 153, 0.2);
 }
 .d2-rail-nav.collapsed .rail-community-btn:hover {
-  background: linear-gradient(180deg, #FFFFFF 0%, var(--rail-accent-surface) 100%);
-  border-color: var(--rail-accent-ring);
-  box-shadow: 0 4px 12px -3px rgba(16, 185, 129, 0.2), inset 0 1px 0 #FFFFFF;
+  background: var(--id-bg-hover);
+  border-color: var(--id-accent-border);
+  box-shadow: 0 4px 12px -3px rgba(43, 207, 153, 0.2);
 }
 
 /* 左下角整合卡片 */
@@ -2389,7 +2384,7 @@ function openApproval(id: string) {
   border-color: var(--id-border-strong);
 }
 .d2-rail-nav.collapsed .unified-account-card:hover {
-  background: rgba(255, 255, 255, 0.72);
+  background: var(--id-bg-hover);
   border-color: transparent;
 }
 .unified-account-card--error {
@@ -2423,20 +2418,20 @@ function openApproval(id: string) {
   width: 28px;
   height: 28px;
   border-radius: 50%;
-  background: linear-gradient(145deg, #2E2A27 0%, #141210 100%);
+  background: linear-gradient(145deg, #2BCF99 0%, #0D9488 100%);
   color: var(--id-text-inverse);
   display: flex;
   align-items: center;
   justify-content: center;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 700;
   flex-shrink: 0;
-  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.88), 0 2px 6px rgba(28, 25, 23, 0.18);
+  box-shadow: 0 0 0 2px rgba(43, 207, 153, 0.25), 0 2px 8px rgba(0, 0, 0, 0.45);
   transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease;
 }
 .unified-account-card:hover .user-avatar-circle {
   transform: scale(1.06);
-  box-shadow: 0 0 0 2px #FFFFFF, 0 4px 10px rgba(28, 25, 23, 0.22);
+  box-shadow: 0 0 0 2px rgba(43, 207, 153, 0.55), 0 4px 12px rgba(0, 0, 0, 0.55);
 }
 .user-avatar-circle--error {
   background: var(--id-status-danger);
@@ -2636,12 +2631,11 @@ function openApproval(id: string) {
   min-width: 0;
   background: var(--id-bg-surface);
   color: var(--id-text-primary);
-  border: 1px solid rgba(28, 25, 23, 0.13);
+  border: 1px solid var(--id-border-subtle);
   border-radius: 16px;
   box-shadow:
-    0 18px 40px -12px rgba(28, 25, 23, 0.14),
-    0 6px 16px -4px rgba(28, 25, 23, 0.08),
-    0 1px 3px rgba(28, 25, 23, 0.06);
+    0 20px 44px -14px rgba(0, 0, 0, 0.65),
+    0 2px 8px rgba(0, 0, 0, 0.42);
   padding: 22px 28px;
   overflow-x: hidden;
   transition: box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -2654,12 +2648,11 @@ function openApproval(id: string) {
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  border: 1px solid rgba(28, 25, 23, 0.13);
+  border: 1px solid var(--id-border-subtle);
   border-radius: 16px;
   box-shadow:
-    0 18px 40px -12px rgba(28, 25, 23, 0.14),
-    0 6px 16px -4px rgba(28, 25, 23, 0.08),
-    0 1px 3px rgba(28, 25, 23, 0.06);
+    0 20px 44px -14px rgba(0, 0, 0, 0.65),
+    0 2px 8px rgba(0, 0, 0, 0.42);
 }
 .d2-main-content.is-popout-preview:not(.is-workbench-fullscreen) {
   border-color: rgba(16, 185, 129, 0.55);
