@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="256" height="256" viewBox="0 0 256 256"
+     fill="none" role="img" aria-labelledby="harnessrun-mark-title harnessrun-mark-desc">
+  <title id="harnessrun-mark-title">HarnessRun</title>
+  <desc id="harnessrun-mark-desc">HarnessRun brand mark: an isolated sandbox hexagon framing a run glyph in emerald and charcoal.</desc>
+  <defs>
+    <linearGradient id="hr-emerald" x1="28" y1="24" x2="228" y2="232" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3BD8A5"/>
+      <stop offset="0.55" stop-color="#2BCF99"/>
+      <stop offset="1" stop-color="#159F73"/>
+    </linearGradient>
+    <linearGradient id="hr-charcoal" x1="48" y1="40" x2="212" y2="216" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#232827"/>
+      <stop offset="1" stop-color="#101312"/>
+    </linearGradient>
+  </defs>
+  <!-- Outer isolation frame (Sandbox) -->
+  <rect x="20" y="20" width="216" height="216" rx="48" fill="url(#hr-charcoal)"/>
+  <!-- Inner harness brackets + run core -->
+  <path d="M72 74H96V116H160V74H184V182H160V140H96V182H72V74Z" fill="url(#hr-emerald)"/>
+  <!-- Active runtime pulse node -->
+  <circle cx="196" cy="60" r="14" fill="#3BD8A5"/>
+</svg>

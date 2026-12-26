@@ -1,0 +1,19 @@
+login:
+  post:
+    operationId: redeemLocalFirstRun
+    description: Deployment launcher only. Exchanges the unexpired, single-use local launcher token for an HttpOnly session. Requires matching Host and Origin and the standard CSRF header. A second attempt cannot issue a session.
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [token]
+            properties:
+              token: {type: string, pattern: '^[0-9a-f]{64}$'}
+    responses:
+      '204': {description: Session issued}
+      '401': {description: Invalid, expired or already redeemed token}
+      '403': {description: CSRF rejected}
+      '404': {description: Local first-run endpoint disabled}

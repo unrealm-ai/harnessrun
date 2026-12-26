@@ -1,0 +1,9 @@
+{
+  "name": "agent-engine-runtime",
+  "private": true,
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.5.2",
+    "pi-async-compaction": "0.1.10",
+    "pptxgenjs": "4.0.1"
+  }
+}

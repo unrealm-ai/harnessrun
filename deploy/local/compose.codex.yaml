@@ -1,0 +1,22 @@
+# Optional host-login topology. API CX is already in the standard image.
+services:
+  agent-engine:
+    environment:
+      HARNESSRUN_LOCAL_CODEX_WS_URL: ${HARNESSRUN_LOCAL_CODEX_WS_URL:-}
+      HARNESSRUN_LOCAL_CODEX_WS_TOKEN: ${HARNESSRUN_LOCAL_CODEX_WS_TOKEN:-}
+      HARNESSRUN_LOCAL_CODEX_DATA_ROOT: ${HARNESSRUN_LOCAL_CODEX_DATA_ROOT:-${HOME}/.kiko-codex}
+      HARNESSRUN_ENGINE_DATA_HOST_ROOT: ${HARNESSRUN_LOCAL_STORAGE_HOST_ROOT:?use start.sh}
+      HARNESSRUN_LOCAL_CODEX_WORKSPACES_MOUNT: /run/kiko-local-codex/workspaces
+      HARNESSRUN_CODEX_MCP_BRIDGE_LISTEN: 0.0.0.0:4188
+      HARNESSRUN_CODEX_MCP_BRIDGE_INNER_ORIGIN: http://127.0.0.1:4188
+      HARNESSRUN_CODEX_MCP_BRIDGE_HOST_ORIGIN: http://127.0.0.1:${HARNESSRUN_CODEX_MCP_HOST_PORT:-4188}
+    ports:
+      - "127.0.0.1:${HARNESSRUN_CODEX_MCP_HOST_PORT:-4188}:4188"
+    volumes:
+      # Only platform session records and empty working directories. The
+      # Mac's sibling codex/ directory is owned by its App Server.
+      - type: bind
+        source: "${HARNESSRUN_LOCAL_CODEX_DATA_ROOT:-${HOME}/.kiko-codex}/workspaces"
+        target: /run/kiko-local-codex/workspaces
+        bind:
+          create_host_path: false

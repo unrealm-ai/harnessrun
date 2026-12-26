@@ -1,0 +1,30 @@
+{
+  "description": "Rename an authorized WeCom document. This does not edit its content or sharing permissions. Writes via the configured WeCom account; verify before retrying if the outcome is unknown.",
+  "source": {
+    "registration": "backend/internal/platform/service/channel_business_catalog.go",
+    "implementation": "backend/internal/platform/integration/wecom_business_write.go"
+  },
+  "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "docid": {
+        "type": "string",
+        "description": "WeCom document ID, not a URL.",
+        "minLength": 1,
+        "maxLength": 256,
+        "pattern": "^[A-Za-z0-9_-]+$"
+      },
+      "new_name": {
+        "type": "string",
+        "description": "New title.",
+        "minLength": 1,
+        "maxLength": 128
+      }
+    },
+    "required": [
+      "docid",
+      "new_name"
+    ]
+  }
+}

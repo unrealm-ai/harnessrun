@@ -1,0 +1,75 @@
+{
+  "description": "Start a managed Bash process and return its handle, state and initial output after a bounded yield. A running process is not a command failure; use bash_poll for later output.",
+  "source": {
+    "registration": "sandbox-runner/builtin-mcp/src/process/tools.ts",
+    "implementation": "sandbox-runner/builtin-mcp/src/process/manager.ts"
+  },
+  "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "command"
+    ],
+    "properties": {
+      "command": {
+        "type": "string",
+        "description": "Non-empty Bash command string to execute (UTF-8, max 65536 bytes, no NUL bytes).",
+        "minLength": 1,
+        "maxLength": 65536,
+        "pattern": "^[^\\u0000]*[^\\u0000\\s][^\\u0000]*$"
+      },
+      "without_cli_credentials": {
+        "type": "boolean",
+        "description": "Set true for commands that need no managed CLI credentials, such as local media processing or standalone background jobs. Skips credential retrieval and injection for this process, even when a provider is unavailable. By default all granted CLI credentials are required."
+      },
+      "cwd": {
+        "type": "string",
+        "description": "Absolute working directory path inside the Runner project; defaults to the session workspace root.",
+        "minLength": 1,
+        "maxLength": 4096,
+        "pattern": "^/[^\\u0000]*$",
+        "default": "/workspace"
+      },
+      "tty": {
+        "type": "boolean",
+        "description": "Allocate a pseudo-terminal (PTY) for interactive commands; defaults to false.",
+        "default": false
+      },
+      "stdin_open": {
+        "type": "boolean",
+        "description": "Keep stdin open for subsequent bash_write calls. Defaults to true when tty=true, otherwise false; explicit false with tty=true is rejected."
+      },
+      "yield_time_ms": {
+        "type": "integer",
+        "description": "Milliseconds to wait for initial output before returning (0–20000, default 5000).",
+        "minimum": 0,
+        "maximum": 20000,
+        "default": 5000
+      },
+      "max_output_bytes": {
+        "type": "integer",
+        "description": "Maximum bytes of initial output to return (1024–65536, default 16384).",
+        "minimum": 1024,
+        "maximum": 65536,
+        "default": 16384
+      },
+      "max_runtime_ms": {
+        "type": "integer",
+        "description": "Maximum process lifetime in milliseconds (1000–86400000, default 600000). Also bounded by the trusted launch policy; poll/write do not extend it.",
+        "minimum": 1000,
+        "maximum": 86400000,
+        "default": 600000
+      }
+    },
+    "examples": [
+      {
+        "command": "cat",
+        "tty": true
+      },
+      {
+        "command": "printf ready",
+        "yield_time_ms": 5000
+      }
+    ]
+  }
+}

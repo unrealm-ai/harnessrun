@@ -1,0 +1,13 @@
+[
+  "task_card_start_sub_session",
+  "task_card_inspect_sub_session",
+  "task_card_send_to_sub_session",
+  "task_card_stop_sub_session",
+  "send_task_detail_link",
+  "task_delegation_create_session",
+  "task_delegation_list_sessions",
+  "task_delegation_get_session",
+  "task_delegation_supplement_task",
+  "task_delegation_stop_session",
+  "reply_with_files"
+]

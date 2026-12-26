@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="256" height="256" viewBox="0 0 256 256"
+     fill="none" role="img" aria-labelledby="harnessrun-favicon-title harnessrun-favicon-desc">
+  <title id="harnessrun-favicon-title">HarnessRun</title>
+  <desc id="harnessrun-favicon-desc">HarnessRun favicon mark.</desc>
+  <style>
+    @media (prefers-color-scheme: dark) {
+      .hr-bg { fill: #181D1B; stroke: #2BCF99; stroke-width: 6; }
+    }
+  </style>
+  <defs>
+    <linearGradient id="hr-emerald" x1="28" y1="24" x2="228" y2="232" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3BD8A5"/>
+      <stop offset="0.55" stop-color="#2BCF99"/>
+      <stop offset="1" stop-color="#159F73"/>
+    </linearGradient>
+  </defs>
+  <rect class="hr-bg" x="16" y="16" width="224" height="224" rx="52" fill="#141817"/>
+  <path d="M70 72H96V115H160V72H186V184H160V141H96V184H70V72Z" fill="url(#hr-emerald)"/>
+  <circle cx="196" cy="60" r="14" fill="#3BD8A5"/>
+</svg>

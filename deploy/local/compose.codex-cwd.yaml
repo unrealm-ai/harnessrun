@@ -1,0 +1,12 @@
+# Only the managed host Codex thread cwd is shared across checkout paths.
+services:
+  agent-engine:
+    environment:
+      HARNESSRUN_LOCAL_CODEX_CWD_HOST_ROOT: ${HARNESSRUN_LOCAL_CODEX_CWD_HOST_ROOT:?use start.sh}
+      HARNESSRUN_LOCAL_CODEX_CWD_MOUNT: /run/kiko-local-codex/cwd
+    volumes:
+      - type: bind
+        source: ${HARNESSRUN_LOCAL_CODEX_CWD_HOST_ROOT:?use start.sh}
+        target: /run/kiko-local-codex/cwd
+        bind:
+          create_host_path: false

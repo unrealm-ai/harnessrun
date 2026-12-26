@@ -1,0 +1,351 @@
+name: Publish images
+
+on:
+  push:
+    branches: [main]
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+      commit_sha: ${{ steps.tag.outputs.commit_sha }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Identify the pushed main commit or release tag
+        id: tag
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD^{commit})
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            version=$sha
+          else
+            version=$GITHUB_REF_NAME
+            if [[ "$GITHUB_REF_TYPE" != tag || ! "$version" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ || ${#version} -gt 128 ]]; then
+              echo "::error::Expected main or a strict vX.Y.Z tag."
+              exit 1
+            fi
+            git merge-base --is-ancestor "$sha" refs/remotes/origin/main || {
+              echo "::error::Release tag must point to a commit on main history."
+              exit 1
+            }
+          fi
+          printf 'version=%s\ncommit_sha=%s\n' "$version" "$sha" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ matrix.image }} / amd64 + arm64
+    needs: qualify
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: backend
+            file: deploy/local/backend.Dockerfile
+          - image: event-hub
+            file: deploy/local/event-hub.Dockerfile
+          - image: agent-engine
+            file: agent-engine/Dockerfile
+          - image: sandbox
+            file: agent-engine/Dockerfile
+            target: sandbox
+          - image: xhs-runtime
+            file: deploy/local/xhs-runtime.Dockerfile
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          ref: ${{ needs.qualify.outputs.commit_sha }}
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Check native builder architecture
+        id: target
+        env:
+          APP: ${{ matrix.image }}
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          printf 'image=ghcr.io/%s/%s\n' "${GITHUB_REPOSITORY,,}" "$APP" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@v7
+        id: image
+        with:
+          context: .
+          file: ${{ matrix.file }}
+          target: ${{ matrix.target }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.target.outputs.image }}:candidate-${{ needs.qualify.outputs.commit_sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          annotations: |
+            index:org.opencontainers.image.revision=${{ needs.qualify.outputs.commit_sha }}
+            index:org.opencontainers.image.version=${{ needs.qualify.outputs.version }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ needs.qualify.outputs.commit_sha }}
+          cache-from: type=gha,scope=${{ matrix.image }}-multiarch
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}-multiarch
+          provenance: mode=max
+          sbom: true
+      - name: Record the registry digest
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf '%s\n' "$DIGEST" > "$RUNNER_TEMP/digest"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: descriptor-${{ matrix.image }}
+          path: ${{ runner.temp }}/digest
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  candidate:
+    name: Collect candidate image digests
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      digests: ${{ steps.index.outputs.digests }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: descriptor-*
+          path: ${{ runner.temp }}/native
+      - name: Collect the five published digests
+        id: index
+        run: |
+          set -euo pipefail
+          result='{}'
+          for app in backend event-hub agent-engine sandbox xhs-runtime; do
+            digest=$(cat "$RUNNER_TEMP/native/descriptor-$app/digest")
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            result=$(jq -c --arg app "$app" --arg digest "$digest" '.[$app] = $digest' <<< "$result")
+          done
+          printf 'digests=%s\n' "$result" >> "$GITHUB_OUTPUT"
+
+  acceptance:
+    needs: [qualify, candidate]
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/image-acceptance.yml
+    with:
+      commit_sha: ${{ needs.qualify.outputs.commit_sha }}
+      candidate_digests: ${{ needs.candidate.outputs.digests }}
+
+  release:
+    name: Publish accepted images
+    needs: [qualify, candidate, acceptance]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    concurrency:
+      group: publish-verified-images
+      queue: max
+    steps:
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Promote and verify accepted image digests
+        env:
+          VERSION: ${{ needs.qualify.outputs.version }}
+          COMMIT_SHA: ${{ needs.qualify.outputs.commit_sha }}
+          DIGESTS: ${{ needs.candidate.outputs.digests }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          base="ghcr.io/${GITHUB_REPOSITORY,,}"
+          semver='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          digest_pattern='^sha256:[0-9a-f]{64}$'
+          apps=(backend event-hub agent-engine sandbox xhs-runtime)
+          [[ "$COMMIT_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_NUMBER" =~ ^[1-9][0-9]*$ ]]
+          aliases=("$VERSION")
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            [[ "$VERSION" == "$COMMIT_SHA" ]]
+            aliases+=("${COMMIT_SHA:0:7}")
+          else
+            [[ "$GITHUB_REF" == "refs/tags/$VERSION" && "$VERSION" =~ $semver ]]
+            remote=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$VERSION" --jq '.object | [.type, .sha] | @tsv')
+            read -r type remote_sha <<< "$remote"
+            for _ in {1..8}; do
+              if [[ "$type" != tag ]]; then break; fi
+              remote=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$remote_sha" --jq '.object | [.type, .sha] | @tsv')
+              read -r type remote_sha <<< "$remote"
+            done
+            [[ "$type" == commit && "$remote_sha" == "$COMMIT_SHA" ]] || {
+              echo "::error::Release tag no longer points to the accepted commit."
+              exit 1
+            }
+          fi
+
+          # Only a proven missing manifest permits creating a new alias.
+          # Any other lookup error stops the release instead of resetting the high-water mark.
+          read_ref() {
+            local ref=$1 output=$2
+            if docker buildx imagetools inspect --raw "$ref" > "$output" 2> "$output.stderr"; then
+              return 0
+            fi
+            if grep -Ei 'manifest unknown|manifest_unknown|: not found$|404 Not Found' "$output.stderr" >/dev/null; then
+              return 1
+            fi
+            cat "$output.stderr" >&2
+            exit 1
+          }
+          version_of() {
+            jq -er '.annotations["org.opencontainers.image.version"] // ""' "$1"
+          }
+          revision_of() {
+            jq -er '.annotations["org.opencontainers.image.revision"] // ""' "$1"
+          }
+          digest_of() {
+            printf 'sha256:%s\n' "$(sha256sum "$1" | cut -d' ' -f1)"
+          }
+          verify_index() {
+            local app=$1 digest=$2
+            [[ "$digest" =~ $digest_pattern ]]
+            docker buildx imagetools inspect --raw "$base/$app@$digest" > "$RUNNER_TEMP/$app-accepted.json"
+            [[ "$(digest_of "$RUNNER_TEMP/$app-accepted.json")" == "$digest" ]]
+            jq -e --arg sha "$COMMIT_SHA" --arg v "$VERSION" '
+              .annotations["org.opencontainers.image.revision"] == $sha and
+              .annotations["org.opencontainers.image.version"] == $v and
+              ([.manifests[] | select(.platform.os != "unknown" or .platform.architecture != "unknown"
+                or .annotations["vnd.docker.reference.type"] != "attestation-manifest") |
+                [.platform.os, .platform.architecture]] | sort) == [["linux", "amd64"], ["linux", "arm64"]]
+            ' "$RUNNER_TEMP/$app-accepted.json" >/dev/null
+          }
+          existing="$RUNNER_TEMP/existing.json"
+          pointer="$RUNNER_TEMP/pointer.json"
+          version_key=$(printf '%s' "$VERSION" | sha256sum | cut -d' ' -f1)
+          bundle="$base/backend:accepted-$version_key"
+          publish_run=$GITHUB_RUN_NUMBER
+          gh_run=$GITHUB_RUN_NUMBER
+          previous_sha=
+          if [[ "$GITHUB_REF" == refs/heads/main ]] && read_ref "$base/backend:verified-deploy" "$pointer"; then
+            previous_sha=$(revision_of "$pointer")
+            [[ "$previous_sha" =~ ^[0-9a-f]{40}$ ]]
+            previous_run=$(jq -er '.annotations["io.harnessrun.run"]' "$pointer")
+            [[ "$previous_run" =~ ^[1-9][0-9]*$ ]]
+            if (( publish_run <= previous_run )); then
+              publish_run=$((previous_run + 1))
+            fi
+            if [[ "$(version_of "$pointer")" == "$COMMIT_SHA" && "$(revision_of "$pointer")" == "$COMMIT_SHA" ]]; then
+              publish_run=$previous_run
+              gh_run=$(jq -er '.annotations["io.harnessrun.github-run"]' "$pointer")
+            fi
+          fi
+          # An accepted, per-version checkpoint is written before aliases. A
+          # retry recovers the original accepted digests, not rebuilt candidates.
+          if read_ref "$bundle" "$existing"; then
+            [[ "$(revision_of "$existing")" == "$COMMIT_SHA" && "$(version_of "$existing")" == "$VERSION" ]]
+            DIGESTS=$(jq -cer '[.annotations |
+              {"backend": .["io.harnessrun.backend"], "event-hub": .["io.harnessrun.event-hub"],
+               "agent-engine": .["io.harnessrun.agent-engine"], "sandbox": .["io.harnessrun.sandbox"],
+               "xhs-runtime": .["io.harnessrun.xhs-runtime"]}][0]' "$existing")
+            has_bundle=yes
+          else
+            has_bundle=no
+          fi
+          [[ "$publish_run" =~ ^[1-9][0-9]*$ && "$gh_run" =~ ^[1-9][0-9]*$ ]]
+          annotations=(--annotation "index:io.harnessrun.run=$publish_run"
+            --annotation "index:io.harnessrun.github-run=$gh_run"
+            --annotation "index:io.harnessrun.launcher-contract=start-v1"
+            --annotation "index:org.opencontainers.image.version=$VERSION"
+            --annotation "index:org.opencontainers.image.revision=$COMMIT_SHA")
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            annotations+=(--annotation "index:io.harnessrun.version=$VERSION")
+          fi
+          for app in "${apps[@]}"; do
+            digest=$(jq -er --arg app "$app" '.[$app]' <<< "$DIGESTS")
+            verify_index "$app" "$digest"
+            annotations+=(--annotation "index:io.harnessrun.$app=$digest")
+            for alias in "${aliases[@]}"; do
+              if read_ref "$base/$app:$alias" "$existing"; then
+                if [[ "$(digest_of "$existing")" != "$digest" ]]; then
+                  echo "::error::Existing immutable $app:$alias points to different content."
+                  exit 1
+                fi
+              fi
+            done
+          done
+
+          backend_digest=$(jq -er '.backend' <<< "$DIGESTS")
+          create_pointer() {
+            docker buildx imagetools create "${annotations[@]}" --tag "$1" "$base/backend@$backend_digest"
+            docker buildx imagetools inspect --raw "$1" > "$RUNNER_TEMP/verify-pointer.json"
+            jq -e --arg run "$publish_run" --arg github_run "$gh_run" --arg version "$VERSION" --arg sha "$COMMIT_SHA" --argjson digests "$DIGESTS" '
+              .annotations as $a |
+              $a["io.harnessrun.run"] == $run and $a["io.harnessrun.github-run"] == $github_run and $a["org.opencontainers.image.version"] == $version and
+              $a["org.opencontainers.image.revision"] == $sha and
+              $a["io.harnessrun.launcher-contract"] == "start-v1" and
+              all($digests | to_entries[]; . as $d | $a["io.harnessrun." + $d.key] == $d.value)
+            ' "$RUNNER_TEMP/verify-pointer.json" >/dev/null
+          }
+          if [[ "$has_bundle" == no ]]; then create_pointer "$bundle"; fi
+
+          for app in "${apps[@]}"; do
+            digest=$(jq -er --arg app "$app" '.[$app]' <<< "$DIGESTS")
+            for alias in "${aliases[@]}"; do
+              ref="$base/$app:$alias"
+              if ! read_ref "$ref" "$existing"; then
+                docker buildx imagetools create --tag "$ref" "$base/$app@$digest"
+                docker buildx imagetools inspect --raw "$ref" > "$existing"
+                [[ "$(digest_of "$existing")" == "$digest" ]]
+              fi
+            done
+          done
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "Published immutable release $VERSION ($COMMIT_SHA)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # A failed newer main build must not hide an accepted predecessor.
+          # Late or rerun older commits cannot move the pointer backwards.
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [[ "$head" != "$COMMIT_SHA" ]]; then
+            status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$COMMIT_SHA...$head" --jq .status)
+            if [[ "$status" != ahead ]]; then
+              echo "Published immutable $COMMIT_SHA, no longer in main history." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
+          if [[ -n "$previous_sha" && "$previous_sha" != "$COMMIT_SHA" ]]; then
+            status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$previous_sha...$COMMIT_SHA" --jq .status)
+            if [[ "$status" != ahead ]]; then
+              echo "Published immutable $COMMIT_SHA; retained newer complete batch $previous_sha." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
+
+          # Registry aliases cannot move transactionally. If promotion stops,
+          # retry this tag to resume its checkpoint; the deployment pointer
+          # is changed only after all five latest aliases have been verified.
+          for app in "${apps[@]}"; do
+            digest=$(jq -er --arg app "$app" '.[$app]' <<< "$DIGESTS")
+            docker buildx imagetools create --tag "$base/$app:latest" "$base/$app@$digest"
+            docker buildx imagetools inspect --raw "$base/$app:latest" > "$existing"
+            [[ "$(digest_of "$existing")" == "$digest" ]]
+          done
+          create_pointer "$base/backend:verified-deploy"
+          printf 'Published accepted %s (%s) for linux/amd64 and linux/arm64.\n' "$VERSION" "$COMMIT_SHA" >> "$GITHUB_STEP_SUMMARY"

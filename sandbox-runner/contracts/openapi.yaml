@@ -1,0 +1,185 @@
+openapi: 3.1.0
+info:
+  title: Environment Runner
+  version: 1.0.0
+  description: The Engine uses its loopback interface in both modes. A container publishes one Runner port on that interface. Management and builtin MCP each authenticate their own bearer credentials.
+security: [{managementBearer: []}]
+paths:
+  /identity:
+    get:
+      operationId: readContainerRunnerIdentity
+      description: The Engine verifies the Runner identity at startup and reuses this endpoint to check container liveness.
+      responses:
+        '200':
+          description: Identity of this Runner boot.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [environment_id, engine_id, instance_generation, boot_id]
+                properties:
+                  environment_id: {type: string, format: uuid}
+                  engine_id: {type: string, format: uuid}
+                  instance_generation: {type: string, pattern: '^[1-9][0-9]*$'}
+                  boot_id: {type: string, format: uuid}
+        default: {$ref: '#/components/responses/Failure'}
+  /sessions/{session_id}/mcp:
+    parameters: [{$ref: '#/components/parameters/session'}]
+    get:
+      operationId: readContainerBuiltinStream
+      security: [{sessionBearer: []}]
+      responses:
+        '200': {description: Event stream when supported by the builtin transport.}
+        default: {description: Rejected by Runner or builtin.}
+    post:
+      operationId: callContainerBuiltin
+      security: [{sessionBearer: []}]
+      description: Forwards Streamable HTTP to the prepared Session builtin. The builtin verifies token and execution window. The proxy accepts the published loopback Host and rejects browser origins.
+      responses:
+        '200': {description: MCP response or event stream.}
+        '202': {description: MCP notification accepted.}
+        default: {description: Rejected by Runner or builtin.}
+    delete:
+      operationId: closeContainerBuiltinTransport
+      security: [{sessionBearer: []}]
+      responses:
+        '200': {description: MCP transport session closed when supported by the builtin.}
+        default: {description: Rejected by Runner or builtin.}
+  /sessions/{session_id}/prepare:
+    parameters: [{$ref: '#/components/parameters/session'}]
+    post:
+      operationId: prepareRunnerSession
+      description: Current Session assignment and active parent required. Repeats reuse the same Session builtin process and Sandbox-lifetime token. No Input execution.
+      responses:
+        '200':
+          description: Sensitive endpoint for Engine configuration only.
+          content:
+            application/json:
+              schema: {type: object, required: [url, token], properties: {url: {type: string, format: uri-reference, description: Container endpoints are relative to the authenticated Runner origin.}, token: {type: string}}}
+        default: {$ref: '#/components/responses/Failure'}
+  /sessions/{session_id}/execution-window:
+    parameters: [{$ref: '#/components/parameters/session'}]
+    post:
+      operationId: openRunnerExecutionWindow
+      description: Rechecks Backend ownership and lifecycle. Repeating identical current identity is safe; stale assignment or unresolved prior work is rejected. Fixed token never rotates per Turn.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [assignment_id, generation, harness_instance_id, turn_id]
+              properties:
+                assignment_id: {type: string, format: uuid}
+                generation: {type: string, pattern: '^[1-9][0-9]*$'}
+                cli_grant: {type: string, maxLength: 4096, description: Sensitive input-scoped grant signing the required CLI policy keys and account revisions.}
+                harness_instance_id: {type: string, format: uuid}
+                turn_id: {type: string, format: uuid}
+                harnessrun_cli_grant: {type: string, description: Sensitive input-scoped grant for the managed kiko platform CLI proxy. Never persist or render it.}
+                wecom_cli_grant: {type: string, description: Sensitive input-scoped grant for the WeCom CLI token endpoint. Never persist or render it.}
+                feishu_cli_grant: {type: string, description: Sensitive, expiring authorization for the current input only; never persist or render it.}
+                feishu_cli_app_id: {type: string, description: Current employee's verified Feishu application.}
+      responses:
+        '200': {$ref: '#/components/responses/Activity'}
+        default: {$ref: '#/components/responses/Failure'}
+  /sessions/{session_id}/close-window:
+    parameters: [{$ref: '#/components/parameters/session'}]
+    post:
+      operationId: closeRunnerExecutionWindow
+      description: Close this Turn's tool admission. A late close cannot affect a newer Turn or another Session's commands.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [turn_id], properties: {turn_id: {type: string, format: uuid}}}
+      responses:
+        '200': {description: The requested Turn has no open window.}
+        default: {$ref: '#/components/responses/Failure'}
+  /sessions/{session_id}/state:
+    parameters: [{$ref: '#/components/parameters/session'}]
+    get:
+      operationId: getRunnerSessionState
+      description: Complete builtin activity, not just the HTTP in-flight count. Before a Session has ever been prepared this Runner reports verified idle. Unexpected builtin exit is unresolved. Pending command completions carry only exit metadata and are replayed until acknowledged.
+      responses:
+        '200': {$ref: '#/components/responses/Activity'}
+        default: {$ref: '#/components/responses/Failure'}
+  /sessions/{session_id}/process-completions/ack:
+    parameters: [{$ref: '#/components/parameters/session'}]
+    post:
+      operationId: acknowledgeRunnerProcessCompletions
+      description: Acknowledge settled commands after their completion is durably handled. Repeating the acknowledgement is safe; IDs from another Session or still running cannot consume the receipt.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [process_ids]
+              properties:
+                process_ids: {type: array, minItems: 1, maxItems: 16, items: {type: string, format: uuid}}
+      responses:
+        '200': {description: Acknowledgement applied.}
+        default: {$ref: '#/components/responses/Failure'}
+  /sessions/{session_id}/stop:
+    parameters: [{$ref: '#/components/parameters/session'}]
+    post:
+      operationId: stopRunnerSession
+      description: Close only this Session window and terminate its process groups. Repeats stop current work. Returns success only after verified active, unknown and pending writes are all zero. Other Sessions keep running.
+      responses:
+        '200': {$ref: '#/components/responses/Activity'}
+        default: {$ref: '#/components/responses/Failure'}
+  /sessions/{session_id}/release:
+    parameters: [{$ref: '#/components/parameters/session'}]
+    post:
+      operationId: releaseRunnerSession
+      description: Engine calls after closing this Session's Pi. Verify quiet, exit its builtin and release the binding; retain token, ledger and project. Repeats after confirmed release are safe. Does not exit the shared Runner. Never used for an ordinary stop while Pi is retained.
+      responses:
+        '200': {$ref: '#/components/responses/Activity'}
+        default: {$ref: '#/components/responses/Failure'}
+  /shutdown:
+    post:
+      operationId: shutdownRunner
+      description: Stop owned builtins and exit, retaining all project and ledger files. reclaim=true additionally requires fresh Backend reclaim authorization. Engine normal shutdown uses reclaim=false. Failed confirmation retains unknown state.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false, required: [reclaim], properties: {reclaim: {type: boolean}}}
+      responses:
+        '200': {description: All owned processes verified stopped., content: {application/json: {schema: {type: object, required: [stopped], properties: {stopped: {const: true}}}}}}
+        default: {$ref: '#/components/responses/Failure'}
+components:
+  securitySchemes:
+    sessionBearer: {type: http, scheme: bearer}
+    managementBearer: {type: http, scheme: bearer}
+  parameters:
+    session: {name: session_id, in: path, required: true, schema: {type: string, format: uuid}}
+  responses:
+    Activity:
+      description: Current verified ledger evidence.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [verified, active, unknown, pending_writes]
+            properties:
+              verified: {type: boolean}
+              active: {type: integer, minimum: 0}
+              unknown: {type: integer, minimum: 0}
+              pending_writes: {type: integer, minimum: 0}
+              completions:
+                type: array
+                maxItems: 16
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [process_id, origin_turn_id, outcome, exit_code]
+                  properties:
+                    process_id: {type: string, format: uuid}
+                    origin_turn_id: {type: string, format: uuid}
+                    outcome: {enum: [succeeded, failed, timed_out, cancelled, unknown]}
+                    exit_code: {type: [integer, 'null']}
+    Failure:
+      description: 401 missing or invalid management identity; 409 invalid identity, closed admission, stale ownership, unavailable dependency, or unresolved execution. No new execution may follow unresolved work.

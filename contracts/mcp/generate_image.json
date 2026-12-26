@@ -1,0 +1,38 @@
+{
+  "description": "根据提示生成一张 PNG 图片。相同请求重试沿用 request_key，用户要求另一版时使用新键。生成后返回项目路径。任务交付用 save_artifact_to_task_card 后再用 task_card_submit_result；随主对话回复附送用 reply_with_files。结果待核对时不要重复生成。",
+  "source": {
+    "registration": "backend/internal/manager/controller/generation_mcp.go",
+    "implementation": "backend/internal/platform/imagegen/run.go"
+  },
+  "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 16000,
+        "description": "生成图片的详细画面描述与风格要求。"
+      },
+      "aspect_ratio": {
+        "type": "string",
+        "enum": [
+          "square",
+          "landscape",
+          "portrait"
+        ],
+        "description": "可选画幅比例：square（方形）、landscape（横版）或 portrait（竖版）。"
+      },
+      "request_key": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "description": "本次生成的幂等键（自定义唯一短串）；相同请求重试沿用原键，生成新版本时换新键。"
+      }
+    },
+    "required": [
+      "prompt",
+      "request_key"
+    ]
+  }
+}

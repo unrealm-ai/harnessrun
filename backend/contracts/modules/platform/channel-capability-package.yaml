@@ -1,0 +1,28 @@
+post:
+  operationId: ensureChannelCapabilityPackage
+  summary: Deprecated channel capability package creation endpoint.
+  deprecated: true
+  security:
+    - sessionCookie: []
+  parameters:
+    - name: workspace_id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    - name: agent_id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    - name: provider
+      in: path
+      required: true
+      schema: {type: string, enum: [feishu, dingtalk, wecom]}
+  responses:
+    '401':
+      description: Authentication required.
+    '403':
+      description: Employee management permission or CSRF check failed.
+    '404':
+      description: Employee not found.
+    '409':
+      description: Channel bindings no longer create capability packages.

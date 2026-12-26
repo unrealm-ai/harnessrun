@@ -1,0 +1,259 @@
+name: Published image acceptance
+
+on:
+  workflow_call:
+    inputs:
+      commit_sha:
+        description: '本次构建的完整提交 SHA'
+        type: string
+        required: true
+      candidate_digests:
+        description: '本次构建的五个镜像索引摘要（JSON，按名称索引）'
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      commit_sha:
+        description: '已通过验收的完整提交 SHA（留空使用 verified-deploy）'
+        type: string
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+      digests: ${{ steps.resolve.outputs.digests }}
+    steps:
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Resolve the immutable release to verify
+        id: resolve
+        env:
+          COMMIT_SHA: ${{ inputs.commit_sha }}
+          CANDIDATE_DIGESTS: ${{ inputs.candidate_digests }}
+        run: |
+          set -euo pipefail
+          base="ghcr.io/${GITHUB_REPOSITORY,,}"
+          sha="$COMMIT_SHA"
+          if [[ -n "$CANDIDATE_DIGESTS" ]]; then
+            # Reusable callers already know the immutable digests; do not look up tags.
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+            digests="$CANDIDATE_DIGESTS"
+          elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && -n "$sha" ]]; then
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo 'Expected a full lowercase commit SHA'; exit 1; }
+            digests='{}'
+            release_version=''
+            version_pattern='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+            for app in backend event-hub agent-engine sandbox xhs-runtime; do
+              raw="$RUNNER_TEMP/$app.json"
+              docker buildx imagetools inspect --raw "$base/$app:$sha" > "$raw"
+              if ! version=$(jq -er --arg sha "$sha" '
+                select(.annotations["org.opencontainers.image.revision"] == $sha)
+                | .annotations["org.opencontainers.image.version"] | select(type=="string")
+              ' "$raw") || [[ ( "$version" != "$sha" && ! "$version" =~ $version_pattern ) || ${#version} -gt 128 ||
+                             ( -n "$release_version" && "$release_version" != "$version" ) ]]; then
+                echo 'The commit aliases do not identify one accepted version. Use the verified-deploy pointer instead.'
+                exit 1
+              fi
+              release_version="$version"
+              digest="sha256:$(sha256sum "$raw" | cut -d' ' -f1)"
+              digests=$(jq -ce --arg app "$app" --arg digest "$digest" '.[$app]=$digest' <<< "$digests")
+            done
+          elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            docker buildx imagetools inspect --raw "$base/backend:verified-deploy" > "$RUNNER_TEMP/verified.json"
+            jq -e '.annotations["io.harnessrun.run"] | type=="string" and test("^[1-9][0-9]*$")' "$RUNNER_TEMP/verified.json" >/dev/null
+            sha=$(jq -er '.annotations["org.opencontainers.image.revision"]' "$RUNNER_TEMP/verified.json")
+            digests=$(jq -ce '.annotations | {
+              "backend": .["io.harnessrun.backend"],
+              "event-hub": .["io.harnessrun.event-hub"],
+              "agent-engine": .["io.harnessrun.agent-engine"],
+              "sandbox": .["io.harnessrun.sandbox"],
+              "xhs-runtime": .["io.harnessrun.xhs-runtime"]
+            }' "$RUNNER_TEMP/verified.json")
+          else
+            echo 'Missing acceptance revision and immutable candidate digests'
+            exit 1
+          fi
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          digests=$(jq -ce '
+            select(type=="object" and (keys==["agent-engine","backend","event-hub","sandbox","xhs-runtime"])
+              and all(.[]; type=="string" and test("^sha256:[0-9a-f]{64}$")))
+          ' <<< "$digests")
+          printf 'sha=%s\ndigests=%s\n' "$sha" "$digests" >> "$GITHUB_OUTPUT"
+
+  verify:
+    name: Verify linux/${{ matrix.arch }}
+    needs: resolve
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            uname: x86_64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            uname: aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16.6
+        env:
+          POSTGRES_PASSWORD: test-only-password
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify the source revision and load all pinned native images
+        id: images
+        env:
+          SOURCE_SHA: ${{ needs.resolve.outputs.sha }}
+          DIGESTS: ${{ needs.resolve.outputs.digests }}
+          ARCH: ${{ matrix.arch }}
+          NATIVE: ${{ matrix.uname }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(uname -m)" = "$NATIVE"
+          base="ghcr.io/${GITHUB_REPOSITORY,,}"
+          for app in backend event-hub agent-engine sandbox xhs-runtime; do
+            repo="$base/$app"
+            index=$(jq -er --arg app "$app" '.[$app]' <<< "$DIGESTS")
+            docker buildx imagetools inspect --raw "$repo@$index" > "$RUNNER_TEMP/index.json"
+            platform_digest=$(jq -er --arg arch "$ARCH" '
+              .manifests
+              | map(select(.platform.os == "linux" and .platform.architecture == $arch))
+              | if length == 1 and (.[0].mediaType == "application/vnd.oci.image.manifest.v1+json"
+                                    or .[0].mediaType == "application/vnd.docker.distribution.manifest.v2+json")
+                then .[0].digest
+                else error("Expected exactly one runnable image for the requested architecture")
+                end
+              | select(test("^sha256:[0-9a-f]{64}$"))
+            ' "$RUNNER_TEMP/index.json")
+            ref="$repo@$platform_digest"
+            docker pull --platform "linux/$ARCH" "$ref"
+            id=$(docker image inspect --format '{{.Id}}' "$ref")
+            test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$id")" = "linux/$ARCH"
+            revision=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$id")
+            [[ "$id" =~ ^sha256:[0-9a-f]{64}$ && "$revision" == "$SOURCE_SHA" ]] || {
+              echo "Unexpected revision for $app on linux/$ARCH"
+              exit 1
+            }
+            printf '%s=%s\n' "${app//-/_}" "$id" >> "$GITHUB_OUTPUT"
+            printf 'Verified `%s` for `linux/%s` at `%s`.\n' "$app" "$ARCH" "$platform_digest" >> "$GITHUB_STEP_SUMMARY"
+          done
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.2'
+          cache-dependency-path: backend/go.sum
+      - name: Start the three published services against an empty database
+        env:
+          BACKEND_IMAGE_ID: ${{ steps.images.outputs.backend }}
+          HUB_IMAGE_ID: ${{ steps.images.outputs.event_hub }}
+          ENGINE_IMAGE_ID: ${{ steps.images.outputs.agent_engine }}
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: bash deploy/auto/image-smoke.sh
+      - name: Verify the packaged Xiaohongshu runtime starts and protects its API
+        env:
+          XHS_IMAGE_ID: ${{ steps.images.outputs.xhs_runtime }}
+        run: bash deploy/auto/xhs-image-smoke.sh
+      - name: Verify the packaged Podman sandbox image entrypoint and runtime dependencies
+        env:
+          SANDBOX_IMAGE_ID: ${{ steps.images.outputs.sandbox }}
+          ENGINE_IMAGE_ID: ${{ steps.images.outputs.agent_engine }}
+        run: |
+          docker run --rm --entrypoint /bin/bash "$SANDBOX_IMAGE_ID" -euo pipefail -c '
+            test "$(id -u)" = 1000
+            test -x /opt/harnessrun/sandbox-runner/bin/sandbox-runner
+            test -f /opt/harnessrun/sandbox-runner/builtin-mcp/dist/http-main.js
+            command -v node rg fd ffmpeg ffprobe gh git lark-cli python3 libreoffice >/dev/null
+            ! /opt/harnessrun/sandbox-runner/bin/sandbox-runner --config /nonexistent 2>/dev/null
+          '
+          docker run --rm --entrypoint /bin/bash "$ENGINE_IMAGE_ID" -euo pipefail -c '
+            test "$(id -u)" = 1000
+            command -v podman crun slirp4netns fuse-overlayfs newuidmap >/dev/null
+            test -f /etc/containers/containers.conf.d/90-kiko.conf
+            grep -q "^node:100000:65536$" /etc/subuid
+            grep -q "^node:100000:65536$" /etc/subgid
+          '
+      - name: Verify Claude Code is native, Engine-only and runnable without credentials
+        env:
+          SANDBOX_IMAGE_ID: ${{ steps.images.outputs.sandbox }}
+          ENGINE_IMAGE_ID: ${{ steps.images.outputs.agent_engine }}
+        run: |
+          set -euo pipefail
+          # Manual dispatch can recheck a release from before Claude Code was packaged.
+          if ! grep -q ' AS claude-code-build$' agent-engine/Dockerfile; then exit 0; fi
+          version=$(docker image inspect --format '{{index .Config.Labels "io.harnessrun.claude-code.version"}}' "$ENGINE_IMAGE_ID")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$version" = "$(sed -n 's/^ARG HARNESSRUN_CLAUDE_CODE_VERSION=//p' agent-engine/Dockerfile)"
+          docker run --rm --network none --entrypoint /bin/bash "$ENGINE_IMAGE_ID" -euo pipefail -c '
+            test "$(command -v claude)" = /usr/local/bin/claude
+            test "$(claude --version)" = "$1 (Claude Code)"
+            test -s /usr/local/share/doc/claude-code/LICENSE.md
+          ' -- "$version"
+          docker run --rm --network none --entrypoint /bin/bash "$SANDBOX_IMAGE_ID" -euo pipefail -c '
+            if command -v claude >/dev/null; then exit 1; fi
+            test ! -e /usr/local/share/doc/claude-code
+          '
+      - name: Verify single-host release deployment and recovery
+        run: python3 deploy/auto/test_deploy.py -v
+      - name: Compile the deterministic runtime acceptance test
+        working-directory: backend
+        run: CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/runtime.test" ./internal/platform/repository
+      - name: Run a task with the packaged Engine, Pi, Runner and builtin MCP
+        env:
+          IMAGE_ID: ${{ steps.images.outputs.agent_engine }}
+        run: |
+          docker run --rm --network host \
+            -e BACKEND_TEST_DATABASE_URL='postgres://postgres:test-only-password@127.0.0.1:5432/postgres?sslmode=disable' \
+            -e HARNESSRUN_RUNTIME_E2E=1 -e HARNESSRUN_TEST_ENGINE_BINARY=/opt/harnessrun/agent-engine/bin/agent-engine \
+            -v "$RUNNER_TEMP/runtime.test:/runtime.test:ro" \
+            -v "$PWD/event-hub/database/postgres/migrations:/opt/harnessrun/event-hub/database/postgres/migrations:ro" \
+            -w /opt/harnessrun/backend/internal/platform/repository --entrypoint /runtime.test "$IMAGE_ID" \
+            -test.run '^Test(ManagerRuntime(Chat|HumanRequests|BashCompletion)|ManagedCLI)EndToEnd$' -test.v -test.timeout 6m
+      - name: Run one file task inside the published rootless Podman sandbox
+        env:
+          ENGINE_IMAGE_ID: ${{ steps.images.outputs.agent_engine }}
+          SANDBOX_IMAGE_ID: ${{ steps.images.outputs.sandbox }}
+        run: |
+          set -euo pipefail
+          [[ -c /dev/net/tun ]] || sudo modprobe tun
+          [[ -c /dev/fuse ]] || sudo modprobe fuse
+          # Use the same OCI image and Docker device/security settings as Host.
+          # No host Podman install and no rebuilding either candidate.
+          sandbox=localhost/harnessrun/sandbox:acceptance
+          docker tag "$SANDBOX_IMAGE_ID" "$sandbox"
+          docker save "$sandbox" | docker run --rm -i --init --network host \
+            --device /dev/net/tun --device /dev/fuse \
+            --security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined \
+            -e BACKEND_TEST_DATABASE_URL='postgres://postgres:test-only-password@127.0.0.1:5432/postgres?sslmode=disable' \
+            -e HARNESSRUN_RUNTIME_E2E=1 -e HARNESSRUN_TEST_ENGINE_BINARY=/opt/harnessrun/agent-engine/bin/agent-engine \
+            -e "HARNESSRUN_TEST_PODMAN_IMAGE=$sandbox" \
+            -v "$RUNNER_TEMP/runtime.test:/runtime.test:ro" \
+            -v "$PWD/event-hub/database/postgres/migrations:/opt/harnessrun/event-hub/database/postgres/migrations:ro" \
+            -w /opt/harnessrun/backend/internal/platform/repository --entrypoint /bin/bash "$ENGINE_IMAGE_ID" -euo pipefail -c '
+              mkdir -p -- "$XDG_RUNTIME_DIR"
+              podman load -q
+              /runtime.test -test.run "^TestManagerRuntimePodman$/^files$" -test.v -test.timeout 6m
+            '

@@ -1,0 +1,46 @@
+name: Builtin MCP
+
+on:
+  pull_request:
+    paths: &paths
+      - 'sandbox-runner/builtin-mcp/**'
+      - 'sandbox-runner/cli-artifacts.txt'
+      - 'sandbox-runner/install-cli.sh'
+      - 'backend/internal/platform/service/catalog/plugins/manifest.json'
+      - 'agent-engine/internal/builtin/catalog.json'
+      - 'contracts/mcp/bash_*.json'
+      - 'contracts/mcp/apply_patch.json'
+      - 'contracts/mcp/view_image.json'
+      - '.github/workflows/builtin-mcp.yml'
+      - '.github/scripts/install-runtime-packages.sh'
+      - 'Makefile'
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: sandbox-runner/builtin-mcp
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.18.1'
+          cache: npm
+          cache-dependency-path: sandbox-runner/builtin-mcp/package-lock.json
+      - name: Install Linux runtime dependencies
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/install-runtime-packages.sh"
+      - run: npm ci --no-audit --no-fund
+      - run: npm rebuild node-pty
+      - name: Check and test under the inherited non-root account
+        run: npm run check

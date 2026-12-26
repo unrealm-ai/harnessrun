@@ -1,0 +1,118 @@
+{
+  "description": "向已启动的子会话提交本次新增要求，或明确替换、撤销哪条既有要求，保留未改的要求和权限，返回输入回执。可只补附件；受理不代表已应用。",
+  "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "sub_session_id"
+    ],
+    "anyOf": [
+      {
+        "required": [
+          "message"
+        ],
+        "properties": {
+          "message": {
+            "minLength": 1
+          }
+        }
+      },
+      {
+        "required": [
+          "files"
+        ],
+        "properties": {
+          "files": {
+            "minItems": 1
+          }
+        }
+      }
+    ],
+    "properties": {
+      "sub_session_id": {
+        "type": "string",
+        "format": "uuid",
+        "description": "目标已启动子会话的 UUID。"
+      },
+      "message": {
+        "type": "string",
+        "minLength": 1,
+        "description": "只写本次用户明确新增、替换或撤销的要求及必要事实，点明受影响的原要求、对象或交付物。未变更的要求、限制和独立审批继续有效。仅在需要时逐字引用相关用户原话。只补附件可省略；不要重写任务或编造要求。"
+      },
+      "files": {
+        "type": "array",
+        "maxItems": 32,
+        "uniqueItems": true,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "input_attachment",
+                "project_file"
+              ],
+              "description": "文件来源类型：用户附件填 input_attachment（配 id），项目文件填 project_file（配 path）。"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 56,
+              "description": "使用回执返回的完整 ID。kind=project_file 时不传 id。"
+            },
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096,
+              "description": "仅 kind=project_file 使用项目内相对路径；其他种类不传 path。"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "oneOf": [
+            {
+              "required": [
+                "id"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "input_attachment"
+                }
+              },
+              "not": {
+                "required": [
+                  "path"
+                ]
+              }
+            },
+            {
+              "required": [
+                "path"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "project_file"
+                }
+              },
+              "not": {
+                "required": [
+                  "id"
+                ]
+              }
+            }
+          ]
+        },
+        "description": "仅选本次所需、由当前用户通过结构化引用提供的文件。用户附件用 input_attachment + 完整 ID；用户选中的项目文件用 project_file + 相对路径。不猜 ID 或路径。"
+      },
+      "source_files_unused": {
+        "type": "boolean",
+        "description": "仅当任务独立于来源消息中的所有文件，且没有其他文件输入时设为 true；否则转交本任务需要的文件。重试须保留所有必需引用，不得用此标记丢弃。"
+      }
+    }
+  },
+  "source": {
+    "registration": "backend/internal/manager/mcp/taskdelegation/http.go"
+  }
+}

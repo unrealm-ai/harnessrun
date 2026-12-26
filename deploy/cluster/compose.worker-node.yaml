@@ -1,0 +1,40 @@
+# Horizontally scalable Agent Engine worker node (Rootless Podman sandbox mode).
+# Deploy on any number of Linux compute hosts with unique HARNESSRUN_ENGINE_HOST_ID values.
+name: harnessrun-engine-worker
+
+services:
+  agent-engine:
+    image: ghcr.io/unrealm-ai/harnessrun/agent-engine:${HARNESSRUN_IMAGE_TAG:-latest}
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 90s
+    # Required for nested rootless Podman inside the Engine container (crun + fuse-overlayfs + slirp4netns).
+    security_opt:
+      - seccomp=unconfined
+      - apparmor=unconfined
+    devices:
+      - /dev/fuse:/dev/fuse
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?required}
+      HARNESSRUN_BACKEND_URL: ${HARNESSRUN_BACKEND_URL:?required}
+      HARNESSRUN_ENGINE_TOKEN: ${HARNESSRUN_ENGINE_TOKEN:?required}
+      HARNESSRUN_ENGINE_ADDRESS: 127.0.0.1:8083
+      HARNESSRUN_ENGINE_HOST_ID: ${HARNESSRUN_ENGINE_HOST_ID:?unique stable node id required}
+      HARNESSRUN_ENGINE_CAPACITY: ${HARNESSRUN_ENGINE_CAPACITY:-100}
+      HARNESSRUN_SANDBOX_MODE: podman
+      HARNESSRUN_SANDBOX_IMAGE: ${HARNESSRUN_SANDBOX_IMAGE:?required}
+      HARNESSRUN_SANDBOX_BACKEND_URL: ${HARNESSRUN_SANDBOX_BACKEND_URL:-}
+      HARNESSRUN_STORAGE_LOCAL_ROOT: /mnt/harnessrun
+    volumes:
+      - type: bind
+        source: ${HARNESSRUN_SHARED_STORAGE_ROOT:?shared NFS/EFS mount required}
+        target: /mnt/harnessrun
+      - podman-storage:/var/lib/harnessrun-podman
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:8083/readyz').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  podman-storage:

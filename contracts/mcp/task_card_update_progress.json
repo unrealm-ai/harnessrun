@@ -1,0 +1,71 @@
+{
+  "description": "开工、计划步骤有变化或取得实质阶段成果时，更新当前任务本轮向用户展示的进展。待确认时只能追加事实进展；不改计划。不要为每个小动作上报；进展上报失败本身不阻塞其他有权限的工作。",
+  "taskBinding": "current_task",
+  "source": {
+    "registration": "backend/internal/manager/mcp/workitems/progress.go",
+    "implementation": "backend/internal/manager/repository/reported_progress.go"
+  },
+  "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "base_plan_version",
+      "summary"
+    ],
+    "properties": {
+      "task_id": {
+        "type": "string",
+        "format": "uuid",
+        "description": "主对话办任务时明确填要更新的任务卡 ID。"
+      },
+      "base_plan_version": {
+        "type": "string",
+        "pattern": "^(0|[1-9][0-9]*)$",
+        "description": "用当前任务卡快照、task_card_get 或最近成功的更新回执里的 plan_version。只有没有计划时才填字符串 0。"
+      },
+      "summary": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200,
+        "description": "一句面向用户、已核实的业务进展。不要放凭据、私有材料、原始对话、日志或工具输出。"
+      },
+      "steps": {
+        "type": "array",
+        "maxItems": 12,
+        "description": "多步骤任务首次给出计划；步骤变化时提交调整后的完整步骤，而非只传有变化的项。待确认时必须省略；步骤不变或无需计划时也省略。省略保留已有步骤。步骤只写计划，未实际完成不得标为 done；不要放私有材料。",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "label",
+            "status"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+              "description": "稳定步骤 ID，可在后续更新中复用。"
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80,
+              "description": "面向用户的简短步骤标题。"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "pending",
+                "in_progress",
+                "done",
+                "skipped"
+              ],
+              "description": "步骤当前状态；未实际完成不得标为 done。"
+            }
+          }
+        }
+      }
+    }
+  }
+}

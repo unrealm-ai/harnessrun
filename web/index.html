@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="referrer" content="no-referrer" />
+    <title>HarnessRun — 开源企业级 Agent 运行时与沙箱基础架构</title>
+    <meta
+      name="description"
+      content="HarnessRun 是由未知领域AI（Unrealm AI）推出的开源企业级 Agent 运行基础设施与全栈平台。原生集成 Rootless Podman 沙箱隔离与本地进程双模式，单机可跑、多节点无限横向扩容，内置任务调度、故障接管、会话恢复及飞书/钉钉/企微与 MCP 集成，Apache-2.0 协议支持直接 Fork 定制。"
+    />
+    <meta
+      name="keywords"
+      content="HarnessRun,Agent Runtime,Agent Sandbox,Rootless Podman,开源 Agent 基础设施,企业级 Agent 平台,MCP,Skills,飞书 Agent,钉钉 Agent,企业微信 Agent,Apache-2.0"
+    />
+    <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1" />
+    <link rel="icon" type="image/svg+xml" href="/brand/favicon.svg" />
+
+    <!-- Open Graph -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="HarnessRun" />
+    <meta property="og:locale" content="zh_CN" />
+    <meta property="og:locale:alternate" content="en_US" />
+    <meta property="og:title" content="HarnessRun — Open-Source Enterprise Agent Runtime &amp; Sandbox Infrastructure" />
+    <meta
+      property="og:description"
+      content="From local process to infinite Rootless Podman clusters: enterprise-grade open-source Agent runtime with task scheduling, failover takeover, session recovery, and full built-in enterprise modules. Fork and build your own Agent service under Apache-2.0."
+    />
+    <meta property="og:image" content="/brand/og-cover.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="HarnessRun Enterprise Agent Runtime" />
+
+    <!-- Twitter / X Card -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="HarnessRun — Open-Source Enterprise Agent Runtime &amp; Sandbox Infrastructure" />
+    <meta
+      name="twitter:description"
+      content="Native Rootless Podman sandboxes, dual local/container execution modes, horizontal multi-node scaling, failover &amp; session recovery. Apache-2.0 open source."
+    />
+    <meta name="twitter:image" content="/brand/og-cover.png" />
+
+    <!-- Structured Data -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Organization",
+            "@id": "https://github.com/unrealm-ai#organization",
+            "name": "Unrealm AI",
+            "alternateName": ["未知领域AI", "UNREALM AI"],
+            "sameAs": [
+              "https://github.com/unrealm-ai"
+            ]
+          },
+          {
+            "@type": "SoftwareApplication",
+            "@id": "https://github.com/unrealm-ai/harnessrun#software",
+            "name": "HarnessRun",
+            "url": "https://github.com/unrealm-ai/harnessrun",
+            "codeRepository": "https://github.com/unrealm-ai/harnessrun",
+            "license": "https://www.apache.org/licenses/LICENSE-2.0",
+            "applicationCategory": "DeveloperApplication",
+            "applicationSubCategory": "Enterprise Agent Runtime & Sandbox Infrastructure",
+            "operatingSystem": "macOS, Linux, Docker, Podman",
+            "inLanguage": ["zh-CN", "en-US"],
+            "description": "HarnessRun is an enterprise-grade open-source Agent runtime and sandbox infrastructure with native Rootless Podman isolation, dual local/container execution modes, horizontal multi-node scaling, built-in task scheduling, failover takeover, session recovery, and full enterprise platform capabilities.",
+            "featureList": [
+              "Native Rootless Podman isolation (filesystem, process, network, and resource limits)",
+              "Dual runtime modes: lightweight local process and container sandbox",
+              "Stateless horizontally scalable control plane and multi-node Agent Engine cluster",
+              "Built-in task scheduling, failover takeover, and native harness session recovery (Pi, Codex, Claude Code)",
+              "Built-in enterprise integrations: Feishu, DingTalk, WeCom, Model Proxy & Credits, Multimodal generation, Skills & MCP",
+              "Apache-2.0 licensed for direct forking, white-labeling, and commercial deployment"
+            ],
+            "creator": {
+              "@id": "https://github.com/unrealm-ai#organization"
+            }
+          }
+        ]
+      }
+    </script>
+  </head>
+  <body>
+    <div id="app"></div>
+    <noscript>
+      <main style="max-width:860px;margin:40px auto;padding:0 20px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;line-height:1.75;color:#101312;">
+        <h1>HarnessRun — 开源企业级 Agent 运行时与沙箱基础架构</h1>
+        <p>
+          <strong>HarnessRun</strong> 是一套从本地开发到大规模集群、面向企业级场景设计的开源 Agent 基础架构（Apache-2.0 协议）。原生集成 Rootless Podman 沙箱隔离与轻量级本地进程双模式，单机即可运行、多节点无限横向扩展，内置任务调度、故障接管与会话恢复能力。直接 Fork，专注业务创新，无需从零搭建 Agent 运行基础设施。
+        </p>
+        <ul>
+          <li>开源仓库：<a href="https://github.com/unrealm-ai/harnessrun">https://github.com/unrealm-ai/harnessrun</a></li>
+        </ul>
+        <p>请启用 JavaScript 以打开 HarnessRun 控制台。</p>
+      </main>
+    </noscript>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

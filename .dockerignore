@@ -1,0 +1,18 @@
+.git
+**/.env
+**/*.secret
+**/backend.local.json
+**/node_modules
+**/dist
+**/vendor/pi-tools/lib
+sandbox-runner/builtin-mcp/*.tgz
+**/bin
+**/.venv
+**/*.log
+.tools
+.harnessrun-local
+**/.env.*
+!**/.env.example
+
+# Local evaluation data must not enter container build context
+eval-internal

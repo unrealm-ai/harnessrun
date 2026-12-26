@@ -1,0 +1,13737 @@
+-- +goose Up
+-- HarnessRun initial schema (squashed PostgreSQL 16 baseline).
+
+--
+-- PostgreSQL database dump
+--
+
+
+
+SET check_function_bodies = false;
+
+--
+-- Name: manager_admitted_card_handoff_input_live(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_admitted_card_handoff_input_live(input_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $_$
+ SELECT COALESCE((
+  SELECT h.state='committed' AND h.destination_session_id=s.id AND s.card_handoff_execution
+   AND s.mode='task' AND s.lifecycle='active' AND p.lifecycle='active' AND s.card_released_at IS NULL
+   AND target.enabled AND target.chat_lifecycle_epoch=h.target_lifecycle_epoch
+   -- A trigger-origin card keeps the originating event's explicit stop or
+   -- credential-revoke boundary without giving the recipient TriggerScope.
+   AND (k.trigger_id IS NULL OR manager_trigger_handoff_version_live(k.trigger_id,k.workspace_id,k.agent_id,k.trigger_version))
+   AND (i.id=s.initial_input_id OR (
+    i.card_control_supplement AND i.source_kind='system' AND i.focus_task_id=k.id
+    OR EXISTS(SELECT FROM manager_human_requests q WHERE q.id=i.human_request_id
+      AND q.resume_input_id=i.id AND q.session_id=s.id AND q.card_task_id=k.id
+      AND q.state IN ('approved','revised') AND manager_task_card_confirmation_current(q,s)
+      AND manager_human_recipient_name(q.workspace_id,q.agent_id,q.recipient,false) IS NOT NULL)
+   ))
+   -- The first input remains the authority anchor for a new edition after
+   -- it has settled. A queued/running input must still bind the live edition.
+   AND (i.id=s.initial_input_id AND i.status IN ('processed','rejected','canceled')
+        OR EXISTS(SELECT FROM manager_task_card_inputs f WHERE f.input_id=i.id AND f.task_id=k.id AND f.edition=k.card_edition))
+  FROM manager_inputs i
+  JOIN manager_task_card_handoffs h ON h.id=i.card_handoff_id AND h.target_lifecycle_epoch IS NOT NULL
+  JOIN manager_sessions s ON s.id=i.session_id AND s.workspace_id=i.workspace_id
+  JOIN manager_tasks k ON k.id=h.task_id AND k.id=s.task_id AND k.workspace_id=s.workspace_id
+  JOIN manager_task_spaces p ON p.id=s.task_space_id AND p.workspace_id=s.workspace_id
+  JOIN platform_agents target ON target.id=h.target_agent_id AND target.id=s.agent_id AND target.workspace_id=s.workspace_id
+  WHERE i.id=$1
+ ), CASE WHEN EXISTS(SELECT FROM manager_inputs i JOIN manager_task_card_handoffs h ON h.id=i.card_handoff_id
+                          WHERE i.id=$1 AND h.target_lifecycle_epoch IS NOT NULL) THEN false ELSE NULL END);
+$_$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_admitted_chat_input_live(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_admitted_chat_input_live(input_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $_$
+ SELECT CASE WHEN i.chat_admission_snapshot IS NULL THEN NULL ELSE
+  s.mode='chat' AND i.source_kind='user' AND i.status NOT IN ('rejected','canceled')
+  AND NOT c.workspace_mcp AND s.lifecycle='active' AND c.lifecycle='active'
+  AND a.enabled AND i.chat_lifecycle_epoch=a.chat_lifecycle_epoch
+  AND CASE WHEN i.channel_principal_id IS NOT NULL THEN EXISTS(
+   SELECT FROM manager_channel_principals p JOIN platform_channel_bindings b ON b.id=p.binding_id
+   WHERE p.id=i.channel_principal_id AND p.workspace_id=i.workspace_id AND b.workspace_id=i.workspace_id
+    AND b.id=c.channel_binding_id AND b.agent_id=s.agent_id AND b.provider=p.provider
+    AND b.enabled AND b.connection_generation=i.channel_generation
+    AND (b.provider='feishu' OR b.identity_verified_generation=b.connection_generation)
+    AND p.identity_epoch=b.identity_epoch AND c.channel_identity_epoch=b.identity_epoch
+    AND c.channel_tenant_id=p.external_tenant_id AND b.external_tenant_id<>'' AND b.external_tenant_id=p.external_tenant_id
+    AND (c.channel_chat_type='direct' AND c.channel_created_by=p.id
+      OR c.channel_chat_type='group'
+       AND manager_channel_group_allowed(b.id,b.identity_epoch,p.external_tenant_id,c.external_chat_id,p.external_user_id)
+       AND NOT EXISTS(
+        SELECT FROM (
+         SELECT g.watermark_ms FROM manager_channel_groups g WHERE g.binding_id=b.id AND g.identity_epoch=b.identity_epoch
+          AND g.external_tenant_id=p.external_tenant_id AND g.external_chat_id=c.external_chat_id
+         UNION ALL
+         SELECT m.watermark_ms FROM manager_channel_group_members m WHERE m.binding_id=b.id AND m.identity_epoch=b.identity_epoch
+          AND m.external_tenant_id=p.external_tenant_id AND m.external_chat_id=c.external_chat_id AND m.member_id=p.external_user_id
+        ) current_fence
+        WHERE current_fence.watermark_ms>COALESCE((
+         SELECT min(n.trigger_created_at_ms) FROM manager_channel_inbox n WHERE n.input_id=i.id
+          AND n.conversation_id=c.id AND n.principal_id=p.id
+        ),(extract(epoch FROM i.created_at)*1000)::bigint)
+       )))
+  ELSE EXISTS(SELECT FROM platform_members m
+     WHERE m.workspace_id=i.workspace_id AND m.user_id=i.submitted_by AND m.status='active')
+   AND CASE WHEN c.web_group_id IS NOT NULL THEN EXISTS(
+    SELECT FROM platform_web_groups g JOIN platform_web_group_agents ga ON ga.group_id=g.id
+     JOIN platform_web_group_members gm ON gm.group_id=g.id
+    WHERE g.id=c.web_group_id AND g.workspace_id=i.workspace_id AND g.status='active' AND g.admission_epoch=c.web_group_epoch
+     AND ga.agent_id=s.agent_id AND ga.status='active' AND ga.admission_epoch=c.web_group_agent_epoch
+     AND gm.user_id=i.submitted_by AND gm.status='active' AND gm.admission_epoch=i.web_group_member_epoch)
+   ELSE c.web_user_id IS NULL OR c.web_user_id=i.submitted_by END
+  END END
+ FROM manager_inputs i JOIN manager_sessions s ON s.id=i.session_id AND s.workspace_id=i.workspace_id
+ JOIN manager_conversations c ON c.id=s.conversation_id AND c.workspace_id=i.workspace_id
+ JOIN platform_agents a ON a.id=s.agent_id AND a.workspace_id=i.workspace_id WHERE i.id=$1;
+$_$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_admitted_chat_source(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_admitted_chat_source(input_id uuid) RETURNS uuid
+    LANGUAGE plpgsql STABLE
+    AS $_$
+DECLARE root uuid;
+BEGIN
+ WITH RECURSIVE chain AS (
+  SELECT i.id,i.session_id,i.workspace_id,i.seq,i.submitted_by,i.channel_principal_id,i.channel_generation,
+   i.chat_admission_snapshot IS NOT NULL AS admitted,i.human_request_id,i.process_completion_id,i.video_generation_id,0 AS depth
+  FROM manager_inputs i JOIN manager_sessions s ON s.id=i.session_id WHERE i.id=$1 AND s.mode='chat'
+  UNION ALL
+  SELECT src.id,src.session_id,src.workspace_id,src.seq,src.submitted_by,src.channel_principal_id,src.channel_generation,
+   src.chat_admission_snapshot IS NOT NULL,src.human_request_id,src.process_completion_id,src.video_generation_id,chain.depth+1
+  FROM chain JOIN LATERAL (
+   SELECT h.authority_input_id AS id FROM manager_human_requests h WHERE h.id=chain.human_request_id
+    AND h.resume_input_id=chain.id AND h.session_id=chain.session_id AND h.workspace_id=chain.workspace_id AND h.state IN ('approved','revised')
+   UNION ALL
+   SELECT turn.input_id FROM manager_process_completions p JOIN manager_turns turn ON turn.id=p.origin_turn_id AND turn.session_id=p.session_id
+    WHERE p.process_id=chain.process_completion_id AND p.session_id=chain.session_id AND p.workspace_id=chain.workspace_id
+   UNION ALL
+   SELECT v.input_id FROM platform_video_generations v WHERE v.id=chain.video_generation_id
+    AND v.session_id=chain.session_id AND v.workspace_id=chain.workspace_id AND v.status IN ('ready','failed')
+  ) origin ON NOT chain.admitted AND chain.depth<16
+  JOIN manager_inputs src ON src.id=origin.id AND src.session_id=chain.session_id AND src.workspace_id=chain.workspace_id
+   AND src.seq<chain.seq AND src.submitted_by IS NOT DISTINCT FROM chain.submitted_by
+   AND src.channel_principal_id IS NOT DISTINCT FROM chain.channel_principal_id
+   AND src.channel_generation IS NOT DISTINCT FROM chain.channel_generation
+ )
+ SELECT id INTO root FROM chain WHERE admitted ORDER BY depth LIMIT 1;
+ RETURN root;
+END;
+$_$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_admitted_task_report_live(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_admitted_task_report_live(input_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $_$
+ SELECT CASE WHEN origin.chat_admission_snapshot IS NULL THEN NULL ELSE
+ COALESCE(manager_task_report_origin_live(r.id),false)
+  AND r.status='admitted' AND r.target_input_id=i.id AND r.target_session_id=i.session_id AND r.workspace_id=i.workspace_id
+  AND i.status NOT IN ('canceled','rejected')
+  AND i.submitted_by IS NOT DISTINCT FROM origin.submitted_by
+  AND i.channel_principal_id IS NOT DISTINCT FROM origin.channel_principal_id
+  AND i.channel_generation IS NOT DISTINCT FROM origin.channel_generation
+  AND i.web_group_member_epoch IS NOT DISTINCT FROM origin.web_group_member_epoch
+ END
+ FROM manager_inputs i JOIN manager_task_reports r ON r.id=i.report_id
+ LEFT JOIN manager_inputs origin ON origin.id=r.origin_chat_input_id
+ WHERE i.id=$1 AND i.source_kind='task_report';
+$_$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_bump_trigger_execution_version(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_bump_trigger_execution_version() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+ IF NEW.enabled IS DISTINCT FROM OLD.enabled THEN
+  NEW.version := GREATEST(NEW.version,OLD.version+1);
+  NEW.min_execution_version := GREATEST(NEW.min_execution_version,NEW.version);
+ END IF;
+ RETURN NEW;
+END;
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_channel_actor_allowed(uuid, uuid, bigint); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_channel_actor_allowed(principal uuid, conversation uuid, generation bigint) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT manager_channel_actor_policy_allowed(principal,conversation,generation) AND EXISTS(SELECT 1 FROM manager_conversations c JOIN manager_channel_principals p ON p.id=principal WHERE c.id=conversation AND (c.channel_chat_type='direct' OR manager_channel_group_allowed(c.channel_binding_id,c.channel_identity_epoch,c.channel_tenant_id,c.external_chat_id,p.external_user_id)));
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_channel_actor_policy_allowed(uuid, uuid, bigint); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_channel_actor_policy_allowed(principal uuid, conversation uuid, generation bigint) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT EXISTS(SELECT 1 FROM manager_channel_principals p JOIN platform_channel_bindings b ON b.id=p.binding_id JOIN manager_conversations c ON c.channel_binding_id=b.id
+ WHERE p.id=principal AND c.id=conversation AND p.workspace_id=c.workspace_id AND b.workspace_id=c.workspace_id AND b.agent_id=c.agent_id
+ AND b.enabled AND (b.provider='feishu' OR b.identity_verified_generation=b.connection_generation) AND b.connection_generation=generation AND b.identity_epoch=p.identity_epoch AND c.channel_identity_epoch=b.identity_epoch AND c.channel_tenant_id=p.external_tenant_id AND (b.external_tenant_id<>'' AND b.external_tenant_id=p.external_tenant_id)
+ AND platform_channel_actor_access_allowed(b.id,b.access,p.external_user_id,c.channel_chat_type='group')
+ AND (c.channel_chat_type='direct' OR (NOT COALESCE(b.access->'deny_chat_ids','[]'::jsonb) ? c.external_chat_id AND (jsonb_array_length(COALESCE(b.access->'allow_chat_ids','[]'::jsonb))=0 OR COALESCE(b.access->'allow_chat_ids','[]'::jsonb) ? c.external_chat_id)))
+ AND (c.channel_chat_type='group' OR c.channel_created_by=p.id));
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_channel_group_allowed(uuid, bigint, text, text, text); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_channel_group_allowed(binding uuid, epoch bigint, tenant text, chat text, member text) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT NOT EXISTS(SELECT 1 FROM manager_channel_groups g WHERE g.binding_id=binding AND g.identity_epoch=epoch AND g.external_tenant_id=tenant AND g.external_chat_id=chat AND g.state<>'present')
+ AND NOT EXISTS(SELECT 1 FROM manager_channel_group_members m WHERE m.binding_id=binding AND m.identity_epoch=epoch AND m.external_tenant_id=tenant AND m.external_chat_id=chat AND m.member_id=member AND NOT m.present);
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_chat_admission_matches(uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_chat_admission_matches(first_input uuid, second_input uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $_$
+ SELECT a.chat_admission_key IS NOT DISTINCT FROM b.chat_admission_key
+ FROM manager_inputs a JOIN manager_inputs b ON b.session_id=a.session_id WHERE a.id=$1 AND b.id=$2;
+$_$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_check_task_sandbox(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_check_task_sandbox() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+ IF NEW.session_id IS NOT NULL THEN
+   IF NOT EXISTS(SELECT 1 FROM manager_sessions s WHERE s.id=NEW.session_id AND s.workspace_id=NEW.workspace_id
+         AND s.conversation_id IS NULL AND s.task_space_id IS NOT NULL AND s.task_id IS NOT NULL
+         AND ((NEW.task_id IS NULL AND NOT s.legacy_task_sandbox)
+            OR (NEW.task_id=s.task_id AND s.legacy_task_sandbox))) THEN
+     RAISE EXCEPTION 'invalid execution-session sandbox owner';
+   END IF;
+ ELSIF NEW.task_id IS NOT NULL AND (TG_OP='INSERT' OR NOT EXISTS(
+   SELECT 1 FROM manager_tasks k WHERE k.id=NEW.task_id AND k.workspace_id=NEW.workspace_id AND k.task_space_id IS NOT NULL)) THEN
+   RAISE EXCEPTION 'legacy task sandbox cannot be allocated without a session';
+ END IF;
+ RETURN NEW;
+END $$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_consume_hook_ingress(uuid, uuid, timestamp with time zone); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_consume_hook_ingress(w uuid, trigger uuid, tick timestamp with time zone DEFAULT clock_timestamp()) RETURNS boolean
+    LANGUAGE sql
+    AS $$
+ WITH charged AS (
+  INSERT INTO manager_hook_ingress_budgets AS b(workspace_id,trigger_id,credit_us,refilled_at)
+  VALUES(w,trigger,9500000,tick)
+  ON CONFLICT(workspace_id,trigger_id) DO UPDATE SET
+   credit_us=LEAST(10000000,b.credit_us+FLOOR(EXTRACT(EPOCH FROM (GREATEST(b.refilled_at,EXCLUDED.refilled_at)-b.refilled_at))*1000000)::bigint)-500000,
+   refilled_at=GREATEST(b.refilled_at,EXCLUDED.refilled_at)
+  WHERE LEAST(10000000,b.credit_us+FLOOR(EXTRACT(EPOCH FROM (GREATEST(b.refilled_at,EXCLUDED.refilled_at)-b.refilled_at))*1000000)::bigint)>=500000
+  RETURNING 1
+ )
+ SELECT EXISTS(SELECT 1 FROM charged);
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_execution_epoch_matches(uuid, bigint); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_execution_epoch_matches(input_id uuid, legacy_epoch bigint) RETURNS boolean
+    LANGUAGE plpgsql STABLE
+    AS $_$
+DECLARE matched boolean;
+BEGIN
+ SELECT CASE
+   WHEN i.chat_lifecycle_epoch IS NOT NULL THEN i.chat_lifecycle_epoch=a.chat_lifecycle_epoch
+   WHEN s.task_execution_epoch IS NOT NULL THEN s.task_execution_epoch=a.chat_lifecycle_epoch
+   WHEN i.source_kind='task_report' THEN COALESCE(manager_admitted_task_report_live(i.id),i.admission_epoch=$2)
+   WHEN i.process_completion_id IS NOT NULL THEN COALESCE((
+    SELECT manager_execution_epoch_matches(origin.id,$2) FROM manager_process_completions p
+    JOIN manager_turns turn ON turn.id=p.origin_turn_id AND turn.session_id=s.id
+    JOIN manager_inputs origin ON origin.id=turn.input_id AND origin.session_id=s.id AND origin.seq<i.seq
+    WHERE p.session_id=s.id AND p.process_id=i.process_completion_id AND p.workspace_id=i.workspace_id
+   ),false)
+   WHEN i.video_generation_id IS NOT NULL THEN COALESCE((
+    SELECT manager_execution_epoch_matches(origin.id,$2) FROM platform_video_generations receipt
+    JOIN manager_inputs origin ON origin.id=receipt.input_id AND origin.session_id=s.id AND origin.seq<i.seq
+    WHERE receipt.id=i.video_generation_id AND receipt.session_id=s.id AND receipt.workspace_id=i.workspace_id
+   ),i.admission_epoch=$2)
+   WHEN i.human_request_id IS NOT NULL THEN COALESCE((
+    SELECT manager_execution_epoch_matches(origin.id,$2) FROM manager_human_requests h
+    JOIN manager_inputs origin ON origin.id=h.authority_input_id AND origin.session_id=s.id AND origin.seq<i.seq
+    WHERE h.id=i.human_request_id AND h.resume_input_id=i.id AND h.session_id=s.id
+     AND h.workspace_id=i.workspace_id AND h.state IN ('approved','revised')
+   ),false)
+   ELSE i.admission_epoch=$2 END INTO matched
+ FROM manager_inputs i JOIN manager_sessions s ON s.id=i.session_id JOIN platform_agents a ON a.id=s.agent_id
+ WHERE i.id=$1 AND a.enabled;
+ RETURN matched;
+END;
+$_$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_human_channel_inbox_current(uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_human_channel_inbox_current(inbox uuid, actor uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT EXISTS(SELECT 1 FROM manager_channel_inbox n
+  JOIN manager_channel_principals p ON p.id=n.principal_id
+  JOIN platform_channel_bindings b ON b.id=n.binding_id AND b.id=p.binding_id AND b.workspace_id=p.workspace_id
+  JOIN platform_agents a ON a.id=b.agent_id AND a.workspace_id=b.workspace_id
+  JOIN manager_conversations c ON c.id=n.conversation_id AND c.channel_binding_id=b.id AND c.agent_id=a.id
+  WHERE n.id=inbox AND p.id=actor AND n.chat_type='direct' AND n.thread_id=''
+  AND n.sender_id=p.external_user_id AND p.provider=b.provider AND n.identity_epoch=b.identity_epoch
+  AND n.external_tenant_id=b.external_tenant_id AND p.external_tenant_id=b.external_tenant_id AND b.external_tenant_id<>''
+  AND n.connection_generation=b.connection_generation AND p.identity_epoch=b.identity_epoch
+  AND n.message_metadata->>'sender_id_type'=CASE WHEN b.provider='feishu' THEN 'open_id' ELSE 'user_id' END
+  AND c.channel_chat_type='direct' AND c.channel_thread_id='' AND c.channel_created_by=p.id AND c.lifecycle='active'
+  AND c.workspace_id=b.workspace_id AND c.channel_tenant_id=b.external_tenant_id
+  AND c.external_chat_id=n.external_chat_id AND c.channel_identity_epoch=b.identity_epoch
+  AND a.enabled AND b.enabled AND b.bot_open_id<>''
+  AND (b.provider='feishu' OR b.identity_verified_generation=b.connection_generation));
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_human_chat_input_allowed(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_human_chat_input_allowed(input_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $_$
+ SELECT EXISTS(SELECT FROM manager_human_chat_inputs h
+ JOIN manager_inputs i ON i.id=h.input_id
+ JOIN manager_channel_inbox n ON n.id=h.inbox_id AND n.input_id=i.id
+ JOIN manager_sessions s ON s.id=i.session_id AND s.conversation_id=n.conversation_id
+ WHERE h.input_id=$1 AND i.source_kind='user' AND s.mode='chat' AND s.lifecycle='active'
+ AND i.channel_principal_id=n.principal_id AND i.channel_generation=n.connection_generation
+ AND manager_human_inbox_confirmation_allowed(n.id,i.channel_principal_id,i.id));
+$_$;
+-- +goose StatementEnd
+
+
+
+
+--
+-- Name: manager_human_requests; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_human_requests (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    agent_id uuid NOT NULL,
+    session_id uuid NOT NULL,
+    turn_id uuid NOT NULL,
+    input_id uuid NOT NULL,
+    authority_input_id uuid NOT NULL,
+    recipient jsonb NOT NULL,
+    rules_version bigint NOT NULL,
+    version bigint DEFAULT 1 NOT NULL,
+    question jsonb NOT NULL,
+    stop_revision bigint NOT NULL,
+    fenced_at timestamp with time zone,
+    state text DEFAULT 'preparing'::text NOT NULL,
+    answer jsonb,
+    answer_input_id uuid,
+    resume_input_id uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    answered_at timestamp with time zone,
+    answer_channel_inbox_id uuid,
+    proactive_notice_enabled boolean DEFAULT true NOT NULL,
+    continuation_context jsonb,
+    card_task_id uuid,
+    card_edition integer,
+    card_gate_released_at timestamp with time zone,
+    replaces_request_id uuid,
+    replacement_input_id uuid,
+    CONSTRAINT manager_human_answer_evidence_kind CHECK (((num_nonnulls(answer_input_id, answer_channel_inbox_id) <= 1) AND ((answer_channel_inbox_id IS NULL) OR (answer IS NOT NULL)))),
+    CONSTRAINT manager_human_request_replacement_shape CHECK ((((replaces_request_id IS NULL) AND (replacement_input_id IS NULL)) OR ((replaces_request_id IS NOT NULL) AND (replaces_request_id <> id) AND (replacement_input_id IS NOT NULL) AND (card_task_id IS NOT NULL)))),
+    CONSTRAINT manager_human_requests_card_shape CHECK (((card_task_id IS NULL) = (card_edition IS NULL))),
+    CONSTRAINT manager_human_requests_check CHECK (((answer IS NULL) = (answered_at IS NULL))),
+    CONSTRAINT manager_human_requests_check1 CHECK (((state <> 'pending'::text) OR (fenced_at IS NOT NULL))),
+    CONSTRAINT manager_human_requests_rules_version_check CHECK ((rules_version > 0)),
+    CONSTRAINT manager_human_requests_state_check CHECK ((state = ANY (ARRAY['preparing'::text, 'pending'::text, 'blocked'::text, 'approved'::text, 'rejected'::text, 'cancelled'::text, 'revised'::text]))),
+    CONSTRAINT manager_human_requests_version_check CHECK ((version > 0)),
+    CONSTRAINT manager_human_revised_requires_answer CHECK (((state <> 'revised'::text) OR ((answer IS NOT NULL) AND COALESCE(((answer ->> 'decision'::text) = 'revise'::text), false) AND (resume_input_id IS NOT NULL))))
+);
+
+
+--
+-- Name: manager_sessions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_sessions (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    agent_id uuid NOT NULL,
+    conversation_id uuid,
+    task_id uuid,
+    created_by uuid,
+    mode text NOT NULL,
+    title text,
+    lifecycle text DEFAULT 'active'::text NOT NULL,
+    revision bigint DEFAULT 1 NOT NULL,
+    configuration jsonb NOT NULL,
+    initial_input_id uuid,
+    last_input_seq bigint DEFAULT 0 NOT NULL,
+    last_turn_no bigint DEFAULT 0 NOT NULL,
+    last_event_seq bigint DEFAULT 0 NOT NULL,
+    stop_input_seq bigint DEFAULT 0 NOT NULL,
+    stop_revision bigint DEFAULT 0 NOT NULL,
+    applied_stop_revision bigint DEFAULT 0 NOT NULL,
+    engine_id uuid,
+    assignment_id uuid,
+    generation bigint DEFAULT 0 NOT NULL,
+    native_session_id text,
+    native_host_id text,
+    active_turn_id uuid,
+    background_process_count integer DEFAULT 0,
+    block_reason text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    archived_at timestamp with time zone,
+    channel_created_by uuid,
+    task_space_id uuid,
+    task_space_agent_epoch bigint,
+    trigger_id uuid,
+    trigger_version bigint,
+    system_owned boolean DEFAULT false NOT NULL,
+    required_actions jsonb DEFAULT '[]'::jsonb NOT NULL,
+    card_released_at timestamp with time zone,
+    card_handoff_execution boolean DEFAULT false NOT NULL,
+    task_origin_conversation_id uuid GENERATED ALWAYS AS (
+CASE
+    WHEN (NOT card_handoff_execution) THEN conversation_id
+    ELSE NULL::uuid
+END) STORED,
+    task_origin_space_id uuid GENERATED ALWAYS AS (
+CASE
+    WHEN (NOT card_handoff_execution) THEN task_space_id
+    ELSE NULL::uuid
+END) STORED,
+    legacy_task_sandbox boolean DEFAULT false NOT NULL,
+    task_execution_epoch bigint,
+    CONSTRAINT manager_session_creator CHECK (((((((created_by IS NOT NULL))::integer + ((channel_created_by IS NOT NULL))::integer) + ((trigger_id IS NOT NULL))::integer) + (system_owned)::integer) = 1)),
+    CONSTRAINT manager_session_handoff_task_only CHECK (((NOT card_handoff_execution) OR (mode = 'task'::text))),
+    CONSTRAINT manager_session_space_mode CHECK (((task_space_id IS NULL) OR ((mode = 'task'::text) AND (channel_created_by IS NULL) AND ((trigger_id IS NOT NULL) OR ((task_space_agent_epoch IS NOT NULL) AND (task_space_agent_epoch > 0)))))),
+    CONSTRAINT manager_session_space_owner CHECK (((conversation_id IS NULL) <> (task_space_id IS NULL))),
+    CONSTRAINT manager_session_system_chat CHECK (((NOT system_owned) OR ((conversation_id IS NOT NULL) AND (mode = 'chat'::text) AND (task_id IS NULL)))),
+    CONSTRAINT manager_session_trigger CHECK ((((trigger_id IS NULL) = (trigger_version IS NULL)) AND ((trigger_id IS NULL) OR ((task_space_id IS NOT NULL) AND (trigger_version > 0) AND (task_space_agent_epoch IS NULL))))),
+    CONSTRAINT manager_sessions_background_process_count_check CHECK ((background_process_count >= 0)),
+    CONSTRAINT manager_sessions_check CHECK (((mode = 'task'::text) = (task_id IS NOT NULL))),
+    CONSTRAINT manager_sessions_check1 CHECK (((lifecycle = 'archived'::text) = (archived_at IS NOT NULL))),
+    CONSTRAINT manager_sessions_check2 CHECK ((stop_input_seq <= last_input_seq)),
+    CONSTRAINT manager_sessions_check3 CHECK ((applied_stop_revision <= stop_revision)),
+    CONSTRAINT manager_sessions_check4 CHECK (((engine_id IS NULL) = (assignment_id IS NULL))),
+    CONSTRAINT manager_sessions_check5 CHECK (((NOT legacy_task_sandbox) OR ((task_space_id IS NOT NULL) AND (task_id IS NOT NULL)))),
+    CONSTRAINT manager_sessions_lifecycle_check CHECK ((lifecycle = ANY (ARRAY['active'::text, 'archived'::text]))),
+    CONSTRAINT manager_sessions_mode_check CHECK ((mode = ANY (ARRAY['chat'::text, 'task'::text]))),
+    CONSTRAINT manager_sessions_required_actions_check CHECK ((jsonb_typeof(required_actions) = 'array'::text)),
+    CONSTRAINT manager_sessions_revision_check CHECK ((revision > 0)),
+    CONSTRAINT manager_sessions_title_check CHECK (((length(title) >= 1) AND (length(title) <= 200)))
+);
+
+
+--
+-- Name: manager_human_continuation_context(manager_human_requests, manager_sessions, jsonb); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_human_continuation_context(r manager_human_requests, s manager_sessions, decision jsonb) RETURNS jsonb
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT jsonb_build_object(
+     'requestId', r.id, 'version', r.version::text,
+     'questionDigest', encode(sha256(convert_to(r.question::text, 'UTF8')), 'hex'),
+     'question', r.question, 'answer', decision,
+     'source', jsonb_build_object('sessionId', s.id, 'turnId', r.turn_id,
+         'inputId', r.input_id, 'authorityInputId', r.authority_input_id,
+         'stopRevision', s.stop_revision, 'configuration', s.configuration));
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_human_inbox_confirmation_allowed(uuid, uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_human_inbox_confirmation_allowed(inbound uuid, actor uuid, reply_input uuid DEFAULT NULL::uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT manager_human_channel_inbox_current(inbound, actor)
+ AND EXISTS(SELECT 1 FROM manager_channel_inbox n
+ JOIN manager_conversations chat ON chat.id=n.conversation_id
+ JOIN manager_human_requests r ON r.workspace_id=chat.workspace_id AND r.agent_id=chat.agent_id
+ JOIN manager_sessions task ON task.id=r.session_id
+ LEFT JOIN manager_conversations c ON c.id=task.conversation_id
+ LEFT JOIN manager_task_spaces p ON p.id=task.task_space_id
+ JOIN platform_agent_human_recipients h ON h.agent_id=r.agent_id
+ WHERE n.id=inbound
+ AND h.recipients @> jsonb_build_array(jsonb_build_object('id',r.question->>'recipient_id','ref',r.recipient))
+ AND manager_human_recipient_matches(r.workspace_id,r.agent_id,r.recipient,actor,true)
+ AND ((r.state='pending' AND task.lifecycle='active' AND COALESCE(c.lifecycle,p.lifecycle)='active'
+       AND task.stop_revision=r.stop_revision AND manager_input_actor_allowed(r.authority_input_id))
+      OR (reply_input IS NOT NULL AND r.answer_input_id=reply_input)));
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_human_recipient_matches(uuid, uuid, jsonb, uuid, boolean); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_human_recipient_matches(workspace uuid, agent uuid, recipient jsonb, actor uuid, channel boolean) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT manager_human_recipient_name(workspace,agent,recipient,false) IS NOT NULL AND CASE
+ WHEN channel THEN EXISTS(
+  SELECT 1 FROM manager_channel_principals p WHERE p.id=actor AND p.workspace_id=workspace
+  AND p.provider=recipient->>'provider' AND p.binding_id::text=recipient->>'binding_id'
+  AND p.identity_epoch::text=recipient->>'identity_epoch' AND p.external_tenant_id=recipient->>'tenant_id'
+  AND p.external_user_id=recipient->>'external_id')
+ ELSE recipient->>'provider'='web' AND recipient->>'external_id'=actor::text END;
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_human_recipient_name(uuid, uuid, jsonb); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_human_recipient_name(workspace uuid, agent uuid, recipient jsonb) RETURNS text
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT manager_human_recipient_name(workspace,agent,recipient,true);
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_human_recipient_name(uuid, uuid, jsonb, boolean); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_human_recipient_name(workspace uuid, agent uuid, recipient jsonb, require_employee_use boolean) RETURNS text
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT CASE
+ WHEN NOT COALESCE(recipient @> jsonb_build_object('kind','user','workspace_id',workspace::text,'agent_id',agent::text),false) THEN NULL
+ WHEN recipient->>'provider'='web' THEN (
+  SELECT ac.name FROM platform_accounts ac
+  WHERE ac.mcp_workspace_id IS NULL AND ac.id=CASE WHEN pg_input_is_valid(recipient->>'external_id','uuid') THEN (recipient->>'external_id')::uuid END
+  AND EXISTS(SELECT 1 FROM platform_agents a JOIN platform_members m
+    ON m.workspace_id=a.workspace_id AND m.user_id=ac.id
+    WHERE a.workspace_id=workspace AND a.id=agent AND a.enabled AND m.status='active')
+  AND (NOT require_employee_use OR platform_agent_web_allowed(workspace,agent,ac.id)))
+ ELSE (
+  SELECT candidate.name
+  FROM platform_channel_bindings b
+  JOIN platform_agents a ON a.id=b.agent_id AND a.workspace_id=b.workspace_id
+  CROSS JOIN LATERAL (
+   SELECT u.display_name AS name FROM platform_channel_directory_state d
+   JOIN platform_channel_directory_users u ON u.binding_id=d.binding_id
+   WHERE b.provider IN ('feishu','dingtalk') AND d.binding_id=b.id AND d.identity_epoch=b.identity_epoch
+   AND (NOT require_employee_use OR d.connection_generation=b.connection_generation)
+   AND d.external_tenant_id=b.external_tenant_id
+   AND d.full_snapshot AND (NOT require_employee_use OR d.expires_at>now())
+   AND u.user_id=recipient->>'external_id' AND u.status IN ('active','unknown')
+   UNION ALL
+   SELECT COALESCE(c.display_name,m.search_user_id)
+   FROM platform_wecom_identity_mappings m LEFT JOIN platform_wecom_contacts c
+    ON c.binding_id=m.binding_id AND c.identity_epoch=m.identity_epoch
+    AND c.connection_generation=m.connection_generation AND c.search_user_id=m.search_user_id
+   WHERE b.provider='wecom' AND m.binding_id=b.id AND m.identity_epoch=b.identity_epoch
+   AND (NOT require_employee_use OR m.connection_generation=b.connection_generation)
+   AND m.callback_user_id=recipient->>'external_id'
+   LIMIT 1
+  ) candidate
+  WHERE b.workspace_id=workspace AND b.agent_id=agent AND a.enabled AND b.enabled
+  AND b.id::text=recipient->>'binding_id' AND b.provider=recipient->>'provider'
+  AND b.external_tenant_id<>'' AND b.external_tenant_id=recipient->>'tenant_id' AND b.bot_open_id<>''
+  AND (b.provider='feishu' OR b.identity_verified_generation=b.connection_generation)
+  AND b.identity_epoch::text=recipient->>'identity_epoch'
+  AND (NOT require_employee_use OR b.connection_generation::text=recipient->>'connection_generation')
+  AND recipient->>'identity_namespace'=CASE WHEN b.provider='feishu' THEN 'open_id' ELSE 'user_id' END
+  AND (NOT require_employee_use OR platform_channel_actor_access_allowed(b.id,b.access,recipient->>'external_id',false)))
+ END;
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_human_resume_allowed(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_human_resume_allowed(input_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $_$
+ SELECT EXISTS(SELECT 1 FROM manager_inputs i JOIN manager_human_requests r ON r.id=i.human_request_id
+ JOIN manager_inputs root ON root.id=r.authority_input_id AND root.session_id=i.session_id AND root.workspace_id=i.workspace_id
+ WHERE i.id=$1 AND (r.state='approved' OR (r.state='revised' AND r.answer->>'decision'='revise')) AND r.resume_input_id=i.id AND r.session_id=i.session_id
+ AND i.admission_epoch=root.admission_epoch AND i.submitted_by IS NOT DISTINCT FROM root.submitted_by
+ AND i.channel_principal_id IS NOT DISTINCT FROM root.channel_principal_id
+ AND i.channel_generation IS NOT DISTINCT FROM root.channel_generation
+ AND i.trigger_event_id IS NOT DISTINCT FROM root.trigger_event_id
+ AND (manager_human_recipient_name(r.workspace_id,r.agent_id,r.recipient,false) IS NOT NULL)
+ AND COALESCE(manager_admitted_chat_input_live(root.id),manager_ordinary_task_from_admitted_chat(root.id),manager_input_actor_before_human_resume(root.id)));
+$_$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_input_actor_allowed(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_input_actor_allowed(input_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $_$
+ SELECT CASE
+ WHEN i.process_completion_id IS NOT NULL THEN EXISTS(
+  SELECT FROM manager_process_completions p JOIN manager_turns t ON t.id=p.origin_turn_id
+  JOIN manager_inputs src ON src.id=t.input_id
+  JOIN manager_sessions s ON s.id=p.session_id JOIN platform_agents a ON a.id=s.agent_id
+  WHERE p.process_id=i.process_completion_id AND p.session_id=i.session_id AND p.workspace_id=i.workspace_id
+  AND src.seq<i.seq AND src.seq>s.stop_input_seq AND src.admission_epoch=i.admission_epoch
+  AND s.lifecycle='active' AND s.card_released_at IS NULL AND s.stop_revision=s.applied_stop_revision
+  AND manager_execution_epoch_matches(src.id,a.admission_epoch)
+  AND src.submitted_by IS NOT DISTINCT FROM i.submitted_by AND src.channel_principal_id IS NOT DISTINCT FROM i.channel_principal_id
+  AND src.channel_generation IS NOT DISTINCT FROM i.channel_generation AND src.trigger_event_id IS NOT DISTINCT FROM i.trigger_event_id
+  AND src.web_group_member_epoch IS NOT DISTINCT FROM i.web_group_member_epoch
+  AND src.delegated_from_input_id IS NOT DISTINCT FROM i.delegated_from_input_id
+  AND src.card_handoff_id IS NOT DISTINCT FROM i.card_handoff_id
+  AND NOT EXISTS(SELECT FROM manager_human_requests h WHERE h.id=src.human_request_id AND h.state='revised')
+  AND manager_runtime_input_actor_allowed(src.id)
+  AND (i.focus_task_id IS NULL OR EXISTS(
+   SELECT FROM manager_task_card_inputs b JOIN manager_tasks k ON k.id=b.task_id
+   JOIN manager_task_card_editions e ON (e.task_id,e.edition)=(k.id,k.card_edition)
+   WHERE b.input_id=i.id AND b.task_id=i.focus_task_id AND b.edition=k.card_edition
+   AND (i.status<>'queued' OR e.state IN ('working','awaiting_files','review'))
+   AND ((s.mode='task' AND s.task_id=k.id) OR (s.mode='chat' AND k.source_chat_session_id=s.id AND NOT EXISTS(
+    SELECT FROM manager_sessions ex WHERE ex.task_id=k.id AND ex.card_released_at IS NULL)))))
+ )
+ WHEN EXISTS(SELECT FROM manager_task_card_comments cc WHERE cc.queued_input_id=i.id) THEN EXISTS(
+  SELECT FROM manager_task_card_comments cc
+  JOIN manager_sessions s ON s.id=i.session_id JOIN manager_tasks k ON k.id=cc.task_id
+  JOIN manager_task_card_inputs f ON f.input_id=i.id AND f.task_id=k.id AND f.edition=k.card_edition
+  JOIN manager_task_card_editions ed ON ed.task_id=k.id AND ed.edition=f.edition
+  JOIN platform_agents a ON a.id=s.agent_id AND a.enabled AND i.admission_epoch=a.admission_epoch
+  JOIN manager_inputs authority ON authority.id=CASE WHEN s.mode='chat' THEN k.source_chat_input_id ELSE s.initial_input_id END
+  WHERE cc.queued_input_id=i.id AND i.workspace_id=k.workspace_id AND s.workspace_id=k.workspace_id AND s.lifecycle='active'
+   AND i.card_control_supplement AND i.focus_task_id=k.id
+   AND (i.status<>'queued' OR ed.state IN ('working','awaiting_files','review'))
+   AND manager_web_task_card_can_comment(k.id,cc.actor_id)
+   AND ((s.mode='chat' AND k.source_chat_session_id=s.id AND authority.session_id=s.id AND NOT EXISTS(
+      SELECT FROM manager_sessions dst WHERE dst.task_id=k.id AND dst.card_released_at IS NULL))
+    OR (s.mode='task' AND s.task_id=k.id AND s.card_released_at IS NULL AND authority.session_id=s.id))
+   AND (i.status<>'queued' OR NOT EXISTS(SELECT FROM manager_task_card_handoffs h WHERE h.task_id=k.id AND h.state IN ('preparing','safe')))
+   AND (i.status<>'queued' OR NOT EXISTS(SELECT FROM manager_human_requests r WHERE r.card_task_id=k.id AND r.card_gate_released_at IS NULL
+      AND (r.state IN ('preparing','pending','blocked','revised') OR (r.state='approved' AND EXISTS(
+        SELECT FROM manager_inputs p WHERE p.id=r.resume_input_id AND p.status IN ('queued','started'))))))
+   AND manager_input_actor_before_web_card_comment(authority.id)
+ )
+ ELSE manager_input_actor_before_web_card_comment(i.id)
+ END
+ FROM manager_inputs i WHERE i.id=$1;
+$_$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_input_actor_before_card_handoff(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_input_actor_before_card_handoff(input_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $_$
+ SELECT CASE
+ WHEN g.card_task_id IS NOT NULL AND g.session_id<>i.session_id THEN EXISTS (
+  SELECT FROM manager_tasks k JOIN manager_sessions dst ON dst.task_id=k.id
+  JOIN manager_sessions src ON src.id=k.source_chat_session_id JOIN manager_inputs original ON original.id=g.input_id
+  JOIN manager_inputs first_input ON first_input.id=dst.initial_input_id JOIN manager_conversations c ON c.id=k.conversation_id
+  JOIN manager_task_card_inputs b ON b.input_id=i.id AND b.task_id=k.id
+  JOIN manager_task_card_editions ed ON (ed.task_id,ed.edition)=(b.task_id,b.edition)
+  WHERE k.id=g.card_task_id AND k.card_edition=g.card_edition AND b.edition=g.card_edition AND ed.state<>'stopped'
+    AND src.id=g.session_id AND dst.id=i.session_id AND i.workspace_id=g.workspace_id AND dst.workspace_id=g.workspace_id
+    AND src.mode='chat' AND src.conversation_id=dst.conversation_id AND src.agent_id=dst.agent_id
+    AND src.lifecycle='active' AND dst.lifecycle='active' AND c.lifecycle='active'
+    AND src.stop_revision=g.stop_revision AND src.applied_stop_revision=g.stop_revision
+    AND dst.stop_revision=0 AND dst.applied_stop_revision=0 AND g.status IN ('ready','failed')
+    AND original.session_id=src.id AND first_input.session_id=dst.id AND manager_web_chat_allowed(c,i.submitted_by)
+    AND original.submitted_by=i.submitted_by AND first_input.submitted_by=i.submitted_by
+    AND first_input.admission_epoch=i.admission_epoch AND (original.chat_admission_snapshot IS NOT NULL OR original.admission_epoch=i.admission_epoch)
+    AND manager_runtime_input_actor_allowed(original.id) AND manager_runtime_input_actor_allowed(first_input.id)
+ )
+ WHEN i.video_generation_id IS NOT NULL THEN EXISTS (
+  SELECT FROM platform_video_generations vg JOIN manager_inputs src ON src.id=vg.input_id
+  JOIN manager_sessions s ON s.id=vg.session_id JOIN platform_agents a ON a.id=s.agent_id
+  WHERE vg.id=i.video_generation_id AND vg.status IN ('ready','failed') AND vg.session_id=i.session_id AND vg.workspace_id=i.workspace_id
+  AND src.session_id=i.session_id AND src.seq<i.seq AND src.admission_epoch=i.admission_epoch AND manager_execution_epoch_matches(src.id,a.admission_epoch)
+  AND s.lifecycle='active' AND s.stop_revision=vg.stop_revision AND s.applied_stop_revision=vg.stop_revision
+  AND src.submitted_by IS NOT DISTINCT FROM i.submitted_by AND src.channel_principal_id IS NOT DISTINCT FROM i.channel_principal_id
+  AND src.channel_generation IS NOT DISTINCT FROM i.channel_generation AND src.trigger_event_id IS NOT DISTINCT FROM i.trigger_event_id
+  AND src.web_group_member_epoch IS NOT DISTINCT FROM i.web_group_member_epoch
+  AND NOT EXISTS(SELECT FROM manager_human_requests h WHERE h.id=src.human_request_id AND h.state='revised')
+  AND manager_runtime_input_actor_allowed(src.id)
+ )
+ WHEN i.work_assignment_id IS NOT NULL THEN manager_work_input_allowed(i.id)
+ WHEN i.work_submission_id IS NOT NULL THEN manager_work_result_allowed(i.id)
+ WHEN i.human_request_id IS NOT NULL AND EXISTS(
+  SELECT 1 FROM manager_human_requests h JOIN manager_inputs root ON root.id=h.authority_input_id
+  WHERE h.id=i.human_request_id AND root.work_submission_id IS NOT NULL
+ ) THEN EXISTS(
+  SELECT 1 FROM manager_human_requests h JOIN manager_inputs root ON root.id=h.authority_input_id
+  WHERE h.id=i.human_request_id AND h.resume_input_id=i.id
+  AND (h.state='approved' OR (h.state='revised' AND h.answer->>'decision'='revise')) AND h.session_id=i.session_id
+  AND i.admission_epoch=root.admission_epoch AND i.submitted_by IS NOT DISTINCT FROM root.submitted_by
+  AND i.channel_principal_id IS NOT DISTINCT FROM root.channel_principal_id AND i.channel_generation IS NOT DISTINCT FROM root.channel_generation
+  AND i.trigger_event_id IS NOT DISTINCT FROM root.trigger_event_id
+  AND manager_human_recipient_name(i.workspace_id,h.agent_id,h.recipient,false) IS NOT NULL
+  AND manager_work_result_allowed(root.id)
+ )
+ WHEN i.human_request_id IS NOT NULL THEN manager_human_resume_allowed(i.id)
+ ELSE manager_input_actor_before_human_resume(i.id)
+ END
+ FROM manager_inputs i LEFT JOIN platform_video_generations g ON g.id=i.video_generation_id WHERE i.id=$1;
+$_$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_input_actor_before_card_handoff_admission(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_input_actor_before_card_handoff_admission(input_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT CASE
+ WHEN s.card_released_at IS NOT NULL THEN false
+ WHEN i.card_handoff_id IS NULL THEN manager_input_actor_before_card_handoff(i.id)
+ ELSE EXISTS (
+  SELECT FROM manager_task_card_handoffs h JOIN manager_tasks k ON k.id=h.task_id
+  JOIN platform_agents target ON target.id=h.target_agent_id
+  JOIN platform_agents sender ON sender.id=h.source_agent_id
+  JOIN manager_inputs authority ON authority.id=h.authority_input_id
+  JOIN manager_sessions origin ON origin.id=authority.session_id
+  WHERE h.id=i.card_handoff_id AND h.state='committed' AND h.destination_session_id=s.id AND k.id=s.task_id
+  AND k.workspace_id=i.workspace_id AND target.workspace_id=k.workspace_id AND sender.workspace_id=k.workspace_id
+  AND s.agent_id=target.id AND target.enabled AND sender.enabled AND target.admission_epoch=i.admission_epoch
+  AND target.admission_epoch=h.target_epoch AND manager_work_receiver_allows(target.id,sender.id)
+  AND s.lifecycle='active' AND origin.lifecycle='active' AND manager_input_actor_before_card_handoff(authority.id)
+  AND (i.id=s.initial_input_id OR (i.card_control_supplement AND i.source_kind='system' AND i.focus_task_id=k.id) OR EXISTS(SELECT FROM manager_human_requests q WHERE q.id=i.human_request_id
+    AND q.resume_input_id=i.id AND q.session_id=s.id AND q.card_task_id=k.id
+    AND q.state IN ('approved','revised') AND manager_task_card_confirmation_current(q,s)
+    AND manager_human_recipient_name(q.workspace_id,q.agent_id,q.recipient,false) IS NOT NULL))
+ ) END
+ FROM manager_inputs i JOIN manager_sessions s ON s.id=i.session_id WHERE i.id=input_id;
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_input_actor_before_human_resume(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_input_actor_before_human_resume(input_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT CASE
+ WHEN i.notification_id IS NOT NULL AND c.channel_binding_id IS NOT NULL THEN
+  NOT i.trigger_agent_loop AND n.status='sent' AND n.context_status='admitted' AND s.conversation_id=n.conversation_id
+  AND c.lifecycle='active' AND a.enabled AND a.admission_epoch=i.admission_epoch AND s.lifecycle='active' AND s.mode='chat'
+  AND i.workspace_id=c.workspace_id AND a.id=c.agent_id AND c.channel_chat_type='group'
+  AND b.enabled AND b.provider='feishu' AND b.agent_id=a.id AND b.identity_epoch=c.channel_identity_epoch
+  AND b.external_tenant_id=c.channel_tenant_id AND b.external_tenant_id=n.target->>'tenant_id'
+  AND b.connection_generation=(n.target->>'generation')::bigint
+  AND manager_channel_group_allowed(b.id,b.identity_epoch,c.channel_tenant_id,c.external_chat_id,c.channel_thread_id)
+ WHEN i.notification_id IS NOT NULL THEN
+  NOT i.trigger_agent_loop AND n.status='sent' AND n.context_status='admitted' AND s.conversation_id=n.conversation_id
+  AND c.lifecycle='active' AND a.enabled AND a.admission_epoch=i.admission_epoch AND s.lifecycle='active' AND s.mode='chat'
+  AND i.workspace_id=c.workspace_id AND a.id=c.agent_id
+  AND c.web_group_id IS NOT NULL AND EXISTS(
+   SELECT 1 FROM platform_web_groups g JOIN platform_web_group_agents ga ON ga.group_id=g.id
+   WHERE g.id=c.web_group_id AND g.status='active' AND ga.agent_id=c.agent_id AND ga.status='active'
+   AND g.admission_epoch=c.web_group_epoch AND ga.admission_epoch=c.web_group_agent_epoch)
+ WHEN i.trigger_event_id IS NOT NULL THEN manager_trigger_input_allowed(i.id)
+ WHEN s.task_space_id IS NOT NULL THEN
+  i.channel_principal_id IS NULL AND manager_task_space_actor_allowed(s.task_space_id,i.submitted_by::text,s.agent_id)
+  AND s.task_space_agent_epoch=tsg.admission_epoch
+ ELSE COALESCE(manager_ordinary_task_from_admitted_chat(i.id), CASE
+  WHEN c.web_group_id IS NOT NULL THEN
+   manager_web_group_actor_allowed(c.id,i.submitted_by)
+   AND EXISTS(SELECT 1 FROM platform_web_group_members gm WHERE gm.group_id=c.web_group_id AND gm.user_id=i.submitted_by AND gm.admission_epoch=i.web_group_member_epoch)
+  ELSE
+   manager_input_actor_policy_allowed(i.id) AND NOT EXISTS(
+    SELECT 1 FROM manager_channel_principals p
+    LEFT JOIN manager_channel_inbox ib ON ib.input_id=i.id
+    WHERE p.id=i.channel_principal_id AND c.channel_chat_type='group' AND (
+     EXISTS(SELECT 1 FROM manager_channel_groups cg WHERE cg.binding_id=c.channel_binding_id AND cg.identity_epoch=c.channel_identity_epoch AND cg.external_tenant_id=c.channel_tenant_id AND cg.external_chat_id=c.external_chat_id AND cg.watermark_ms>COALESCE(ib.trigger_created_at_ms,(extract(epoch FROM i.created_at)*1000)::bigint))
+     OR EXISTS(SELECT 1 FROM manager_channel_group_members cm WHERE cm.binding_id=c.channel_binding_id AND cm.identity_epoch=c.channel_identity_epoch AND cm.external_tenant_id=c.channel_tenant_id AND cm.external_chat_id=c.external_chat_id AND cm.member_id=p.external_user_id AND cm.watermark_ms>COALESCE(ib.trigger_created_at_ms,(extract(epoch FROM i.created_at)*1000)::bigint))))
+  END)
+ END
+ FROM manager_inputs i
+ JOIN manager_sessions s ON s.id=i.session_id
+ LEFT JOIN manager_conversations c ON c.id=s.conversation_id
+ LEFT JOIN manager_trigger_notifications n ON n.id=i.notification_id
+ LEFT JOIN platform_agents a ON a.id=s.agent_id
+ LEFT JOIN platform_channel_bindings b ON b.id=c.channel_binding_id
+ LEFT JOIN manager_task_space_agents tsg ON tsg.task_space_id=s.task_space_id AND tsg.agent_id=s.agent_id
+ WHERE i.id=input_id;
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_input_actor_before_im_notifications(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_input_actor_before_im_notifications(input_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT CASE WHEN i.notification_id IS NULL THEN manager_input_actor_before_notifications(i.id) ELSE
+ NOT i.trigger_agent_loop AND n.status='sent' AND n.context_status='admitted' AND s.conversation_id=n.conversation_id
+ AND c.lifecycle='active' AND a.enabled AND a.admission_epoch=i.admission_epoch AND s.lifecycle='active' AND s.mode='chat'
+ AND i.workspace_id=c.workspace_id AND a.id=c.agent_id
+ AND (c.web_group_id IS NOT NULL AND EXISTS(SELECT 1 FROM platform_web_groups g JOIN platform_web_group_agents ga ON ga.group_id=g.id WHERE g.id=c.web_group_id AND g.status='active' AND ga.agent_id=c.agent_id AND ga.status='active' AND g.admission_epoch=c.web_group_epoch AND ga.admission_epoch=c.web_group_agent_epoch))
+ END FROM manager_inputs i JOIN manager_sessions s ON s.id=i.session_id LEFT JOIN manager_trigger_notifications n ON n.id=i.notification_id LEFT JOIN manager_conversations c ON c.id=s.conversation_id LEFT JOIN platform_agents a ON a.id=s.agent_id WHERE i.id=input_id;
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_input_actor_before_notifications(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_input_actor_before_notifications(input_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT CASE WHEN i.trigger_event_id IS NULL THEN manager_input_actor_before_triggers(i.id) ELSE manager_trigger_input_allowed(i.id) END FROM manager_inputs i WHERE i.id=input_id;
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_input_actor_before_process_completion(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_input_actor_before_process_completion(input_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $_$
+ SELECT CASE WHEN NOT EXISTS(SELECT FROM manager_task_card_comments cc WHERE cc.queued_input_id=$1)
+ THEN manager_input_actor_before_web_card_comment($1)
+ ELSE EXISTS(
+  SELECT FROM manager_task_card_comments cc JOIN manager_inputs i ON i.id=cc.queued_input_id
+  JOIN manager_sessions s ON s.id=i.session_id JOIN manager_tasks k ON k.id=cc.task_id
+  JOIN manager_task_card_inputs f ON f.input_id=i.id AND f.task_id=k.id AND f.edition=k.card_edition
+  JOIN manager_task_card_editions ed ON ed.task_id=k.id AND ed.edition=f.edition
+  JOIN platform_agents a ON a.id=s.agent_id AND a.enabled AND i.admission_epoch=a.admission_epoch
+  JOIN manager_inputs authority ON authority.id=CASE WHEN s.mode='chat' THEN k.source_chat_input_id ELSE s.initial_input_id END
+  WHERE i.id=$1 AND i.workspace_id=k.workspace_id AND s.workspace_id=k.workspace_id AND s.lifecycle='active'
+   AND i.card_control_supplement AND i.focus_task_id=k.id
+   AND (i.status<>'queued' OR ed.state IN ('working','awaiting_files','review'))
+   AND manager_web_task_card_can_comment(k.id,cc.actor_id)
+   AND ((s.mode='chat' AND k.source_chat_session_id=s.id AND authority.session_id=s.id AND NOT EXISTS(
+      SELECT FROM manager_sessions dst WHERE dst.task_id=k.id AND dst.card_released_at IS NULL))
+    OR (s.mode='task' AND s.task_id=k.id AND s.card_released_at IS NULL AND authority.session_id=s.id))
+   AND (i.status<>'queued' OR NOT EXISTS(SELECT FROM manager_task_card_handoffs h WHERE h.task_id=k.id AND h.state IN ('preparing','safe')))
+   AND (i.status<>'queued' OR NOT EXISTS(SELECT FROM manager_human_requests r WHERE r.card_task_id=k.id AND r.card_gate_released_at IS NULL
+      AND (r.state IN ('preparing','pending','blocked','revised') OR (r.state='approved' AND EXISTS(
+        SELECT FROM manager_inputs p WHERE p.id=r.resume_input_id AND p.status IN ('queued','started'))))))
+   AND manager_input_actor_before_web_card_comment(authority.id))
+ END;
+$_$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_input_actor_before_task_admission(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_input_actor_before_task_admission(input uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT CASE WHEN c.web_group_id IS NULL THEN manager_input_actor_before_web_groups(i.id) ELSE manager_web_group_actor_allowed(c.id,i.submitted_by) AND EXISTS(SELECT 1 FROM platform_web_group_members gm WHERE gm.group_id=c.web_group_id AND gm.user_id=i.submitted_by AND gm.admission_epoch=i.web_group_member_epoch) END
+ FROM manager_inputs i JOIN manager_sessions s ON s.id=i.session_id JOIN manager_conversations c ON c.id=s.conversation_id WHERE i.id=input; $$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_input_actor_before_task_cards(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_input_actor_before_task_cards(input_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT CASE WHEN i.video_generation_id IS NULL THEN manager_input_actor_before_video(i.id) ELSE EXISTS(
+   SELECT FROM platform_video_generations g JOIN manager_inputs src ON src.id=g.input_id
+   JOIN manager_sessions s ON s.id=g.session_id JOIN platform_agents a ON a.id=s.agent_id
+   WHERE g.id=i.video_generation_id AND g.status IN ('ready','failed') AND g.session_id=i.session_id AND g.workspace_id=i.workspace_id
+   AND src.session_id=i.session_id AND src.seq<i.seq AND src.admission_epoch=i.admission_epoch AND manager_execution_epoch_matches(src.id,a.admission_epoch)
+   AND s.lifecycle='active' AND s.stop_revision=g.stop_revision AND s.applied_stop_revision=g.stop_revision
+   AND src.submitted_by IS NOT DISTINCT FROM i.submitted_by AND src.channel_principal_id IS NOT DISTINCT FROM i.channel_principal_id
+   AND src.channel_generation IS NOT DISTINCT FROM i.channel_generation AND src.trigger_event_id IS NOT DISTINCT FROM i.trigger_event_id
+   AND src.web_group_member_epoch IS NOT DISTINCT FROM i.web_group_member_epoch
+   AND NOT EXISTS(SELECT FROM manager_human_requests h WHERE h.id=src.human_request_id AND h.state='revised')
+   AND manager_runtime_input_actor_allowed(src.id)) END FROM manager_inputs i WHERE i.id=input_id;
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_input_actor_before_task_spaces(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_input_actor_before_task_spaces(input_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $_$
+ SELECT COALESCE(manager_ordinary_task_from_admitted_chat($1),manager_input_actor_before_task_admission($1));
+$_$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_input_actor_before_triggers(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_input_actor_before_triggers(input_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT CASE WHEN s.task_space_id IS NULL THEN manager_input_actor_before_task_spaces(i.id)
+ ELSE i.channel_principal_id IS NULL AND manager_task_space_actor_allowed(s.task_space_id,i.submitted_by::text,s.agent_id)
+ AND s.task_space_agent_epoch=g.admission_epoch END
+ FROM manager_inputs i JOIN manager_sessions s ON s.id=i.session_id
+ LEFT JOIN manager_task_space_agents g ON g.task_space_id=s.task_space_id AND g.agent_id=s.agent_id WHERE i.id=input_id;
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_input_actor_before_video(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_input_actor_before_video(input_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $_$
+ SELECT CASE WHEN i.work_assignment_id IS NOT NULL THEN manager_work_input_allowed(i.id)
+ WHEN i.work_submission_id IS NOT NULL THEN manager_work_result_allowed(i.id)
+ WHEN i.human_request_id IS NOT NULL AND EXISTS(SELECT 1 FROM manager_human_requests h JOIN manager_inputs root ON root.id=h.authority_input_id WHERE h.id=i.human_request_id AND root.work_submission_id IS NOT NULL)
+ THEN EXISTS(SELECT 1 FROM manager_human_requests h JOIN manager_inputs root ON root.id=h.authority_input_id WHERE h.id=i.human_request_id
+  AND h.resume_input_id=i.id AND (h.state='approved' OR (h.state='revised' AND h.answer->>'decision'='revise')) AND h.session_id=i.session_id
+  AND i.admission_epoch=root.admission_epoch AND i.submitted_by IS NOT DISTINCT FROM root.submitted_by
+  AND i.channel_principal_id IS NOT DISTINCT FROM root.channel_principal_id AND i.channel_generation IS NOT DISTINCT FROM root.channel_generation
+  AND i.trigger_event_id IS NOT DISTINCT FROM root.trigger_event_id
+  AND (manager_human_recipient_name(i.workspace_id,h.agent_id,h.recipient,false) IS NOT NULL)
+  AND manager_work_result_allowed(root.id))
+ ELSE manager_input_actor_before_work_items(i.id) END
+ FROM manager_inputs i WHERE i.id=$1;
+$_$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_input_actor_before_web_card_comment(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_input_actor_before_web_card_comment(input_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $_$
+ SELECT COALESCE(manager_admitted_card_handoff_input_live(i.id), CASE
+ WHEN s.card_released_at IS NOT NULL THEN false
+ WHEN i.card_handoff_id IS NULL THEN manager_input_actor_before_card_handoff(i.id)
+ ELSE EXISTS (
+  SELECT FROM manager_task_card_handoffs h JOIN manager_tasks k ON k.id=h.task_id
+  JOIN platform_agents target ON target.id=h.target_agent_id
+  JOIN platform_agents sender ON sender.id=h.source_agent_id
+  JOIN manager_inputs authority ON authority.id=h.authority_input_id
+  JOIN manager_sessions origin ON origin.id=authority.session_id
+  WHERE h.id=i.card_handoff_id AND h.state='committed' AND h.destination_session_id=s.id AND k.id=s.task_id
+  AND k.workspace_id=i.workspace_id AND target.workspace_id=k.workspace_id AND sender.workspace_id=k.workspace_id
+  AND s.agent_id=target.id AND target.enabled AND sender.enabled AND target.admission_epoch=i.admission_epoch
+  AND target.admission_epoch=h.target_epoch AND manager_work_receiver_allows(target.id,sender.id)
+  AND s.lifecycle='active' AND origin.lifecycle='active' AND manager_input_actor_before_card_handoff(authority.id)
+  AND (i.id=s.initial_input_id OR (i.card_control_supplement AND i.source_kind='system' AND i.focus_task_id=k.id) OR EXISTS(
+   SELECT FROM manager_human_requests q WHERE q.id=i.human_request_id
+   AND q.resume_input_id=i.id AND q.session_id=s.id AND q.card_task_id=k.id
+   AND q.state IN ('approved','revised') AND manager_task_card_confirmation_current(q,s)
+   AND manager_human_recipient_name(q.workspace_id,q.agent_id,q.recipient,false) IS NOT NULL))
+ ) END)
+ FROM manager_inputs i JOIN manager_sessions s ON s.id=i.session_id WHERE i.id=$1;
+$_$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_input_actor_before_web_groups(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_input_actor_before_web_groups(input uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT manager_input_actor_policy_allowed(input) AND NOT EXISTS(
+ SELECT 1 FROM manager_inputs i JOIN manager_sessions s ON s.id=i.session_id
+ JOIN manager_conversations c ON c.id=s.conversation_id
+ JOIN manager_channel_principals p ON p.id=i.channel_principal_id
+ LEFT JOIN manager_channel_inbox n ON n.input_id=i.id
+ WHERE i.id=input AND c.channel_chat_type='group' AND (
+ EXISTS(SELECT 1 FROM manager_channel_groups g WHERE g.binding_id=c.channel_binding_id AND g.identity_epoch=c.channel_identity_epoch AND g.external_tenant_id=c.channel_tenant_id AND g.external_chat_id=c.external_chat_id AND g.watermark_ms>COALESCE(n.trigger_created_at_ms,(extract(epoch FROM i.created_at)*1000)::bigint))
+ OR EXISTS(SELECT 1 FROM manager_channel_group_members m WHERE m.binding_id=c.channel_binding_id AND m.identity_epoch=c.channel_identity_epoch AND m.external_tenant_id=c.channel_tenant_id AND m.external_chat_id=c.external_chat_id AND m.member_id=p.external_user_id AND m.watermark_ms>COALESCE(n.trigger_created_at_ms,(extract(epoch FROM i.created_at)*1000)::bigint))));
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_input_actor_before_work_items(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_input_actor_before_work_items(input_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $_$
+ SELECT CASE WHEN human_request_id IS NULL THEN manager_input_actor_before_human_resume(id) ELSE manager_human_resume_allowed(id) END
+ FROM manager_inputs WHERE id=$1;
+$_$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_input_actor_policy_allowed(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_input_actor_policy_allowed(input uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT EXISTS(SELECT 1 FROM manager_inputs i JOIN manager_sessions s ON s.id=i.session_id WHERE i.id=input AND
+ ((i.submitted_by IS NOT NULL AND platform_agent_web_allowed(i.workspace_id,s.agent_id,i.submitted_by))
+ OR (i.channel_principal_id IS NOT NULL AND manager_channel_actor_allowed(i.channel_principal_id,s.conversation_id,i.channel_generation) AND (i.channel_history_count=0 OR EXISTS(SELECT 1 FROM manager_channel_principals p JOIN platform_channel_bindings b ON b.id=p.binding_id WHERE p.id=i.channel_principal_id AND COALESCE((b.history->>'enabled')::boolean,false) AND COALESCE((b.history->>'limit')::integer,0)>=i.channel_history_count)))));
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_input_admission_allowed(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_input_admission_allowed(input_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $_$
+ SELECT CASE
+ WHEN i.process_completion_id IS NOT NULL THEN manager_input_actor_allowed(i.id)
+ WHEN s.card_released_at IS NOT NULL THEN false
+ WHEN i.card_handoff_id IS NOT NULL
+   OR i.video_generation_id IS NOT NULL
+   OR i.work_assignment_id IS NOT NULL
+   OR i.work_submission_id IS NOT NULL
+   OR i.human_request_id IS NOT NULL
+   OR i.notification_id IS NOT NULL
+   OR i.trigger_event_id IS NOT NULL
+   OR s.task_space_id IS NOT NULL
+   OR c.web_group_id IS NOT NULL
+   OR i.trigger_agent_loop
+   OR EXISTS(SELECT FROM manager_task_card_comments cm WHERE cm.queued_input_id=i.id)
+  THEN manager_input_actor_allowed(i.id)
+ ELSE
+  i.channel_principal_id IS NULL OR EXISTS (
+   SELECT 1 FROM manager_channel_principals p
+   JOIN platform_channel_bindings b ON b.id=c.channel_binding_id
+   WHERE p.id=i.channel_principal_id AND p.binding_id=b.id AND b.enabled
+   AND b.connection_generation=i.channel_generation AND p.external_tenant_id=c.channel_tenant_id
+   AND b.external_tenant_id=p.external_tenant_id
+   AND b.identity_epoch=p.identity_epoch AND b.identity_epoch=c.channel_identity_epoch
+   AND b.workspace_id=i.workspace_id AND p.workspace_id=i.workspace_id
+   AND b.agent_id=s.agent_id
+   AND (i.channel_history_count=0 OR (COALESCE((b.history->>'enabled')::boolean,false) AND COALESCE((b.history->>'limit')::integer,0)>=i.channel_history_count))
+  )
+ END
+ FROM manager_inputs i
+ JOIN manager_sessions s ON s.id=i.session_id
+ LEFT JOIN manager_conversations c ON c.id=s.conversation_id
+ WHERE i.id=$1;
+$_$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_input_admission_before_card_handoff(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_input_admission_before_card_handoff(input_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT CASE WHEN i.video_generation_id IS NULL THEN manager_input_admission_before_video(i.id)
+ ELSE manager_input_actor_allowed(i.id) END FROM manager_inputs i WHERE i.id=input_id;
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_input_admission_before_human_resume(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_input_admission_before_human_resume(input_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT CASE WHEN notification_id IS NULL THEN manager_input_admission_before_notifications(id) ELSE manager_input_actor_allowed(id) END FROM manager_inputs WHERE id=input_id;
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_input_admission_before_notifications(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_input_admission_before_notifications(input_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT CASE WHEN i.trigger_event_id IS NULL THEN manager_input_admission_before_triggers(i.id) ELSE manager_trigger_input_allowed(i.id) END FROM manager_inputs i WHERE i.id=input_id;
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_input_admission_before_process_completion(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_input_admission_before_process_completion(input_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT CASE WHEN s.card_released_at IS NOT NULL THEN false
+ WHEN i.card_handoff_id IS NOT NULL OR EXISTS(SELECT FROM manager_task_card_comments cm WHERE cm.queued_input_id=i.id)
+ THEN manager_input_actor_allowed(i.id)
+ ELSE manager_input_admission_before_card_handoff(i.id) END
+ FROM manager_inputs i JOIN manager_sessions s ON s.id=i.session_id WHERE i.id=input_id;
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_input_admission_before_task_spaces(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_input_admission_before_task_spaces(input uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT CASE WHEN c.web_group_id IS NULL THEN manager_input_admission_before_web_groups(i.id) ELSE manager_input_actor_allowed(i.id) END
+ FROM manager_inputs i JOIN manager_sessions s ON s.id=i.session_id JOIN manager_conversations c ON c.id=s.conversation_id WHERE i.id=input; $$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_input_admission_before_triggers(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_input_admission_before_triggers(input_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT CASE WHEN s.task_space_id IS NULL THEN manager_input_admission_before_task_spaces(i.id)
+ ELSE manager_input_actor_allowed(i.id) END FROM manager_inputs i JOIN manager_sessions s ON s.id=i.session_id WHERE i.id=input_id;
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_input_admission_before_video(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_input_admission_before_video(input_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $_$
+ SELECT CASE WHEN i.work_assignment_id IS NOT NULL OR i.work_submission_id IS NOT NULL OR i.human_request_id IS NOT NULL
+ THEN manager_input_actor_allowed(i.id) ELSE manager_input_admission_before_work_items(i.id) END
+ FROM manager_inputs i WHERE i.id=$1;
+$_$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_input_admission_before_web_groups(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_input_admission_before_web_groups(input uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT CASE WHEN i.trigger_agent_loop THEN manager_input_actor_allowed(i.id)
+ ELSE i.channel_principal_id IS NULL OR EXISTS (
+ SELECT 1 FROM manager_channel_principals p
+ JOIN manager_sessions s ON s.id=i.session_id
+ JOIN manager_conversations c ON c.id=s.conversation_id
+ JOIN platform_channel_bindings b ON b.id=c.channel_binding_id
+ WHERE p.id=i.channel_principal_id AND p.binding_id=b.id AND b.enabled
+ AND b.connection_generation=i.channel_generation AND p.external_tenant_id=c.channel_tenant_id
+ AND b.external_tenant_id=p.external_tenant_id
+ AND b.identity_epoch=p.identity_epoch AND b.identity_epoch=c.channel_identity_epoch
+ AND b.workspace_id=i.workspace_id AND p.workspace_id=i.workspace_id
+ AND b.agent_id=s.agent_id
+ AND (i.channel_history_count=0 OR (COALESCE((b.history->>'enabled')::boolean,false) AND COALESCE((b.history->>'limit')::integer,0)>=i.channel_history_count))
+ ) END FROM manager_inputs i WHERE i.id=input;
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_input_admission_before_work_items(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_input_admission_before_work_items(input_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $_$
+ SELECT CASE WHEN human_request_id IS NULL THEN manager_input_admission_before_human_resume(id) ELSE manager_human_resume_allowed(id) END
+ FROM manager_inputs WHERE id=$1;
+$_$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_notify_channel_delivery(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_notify_channel_delivery() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+ IF EXISTS (SELECT FROM materialized_channel_deliveries) THEN
+  PERFORM pg_notify('harnessrun_channel_delivery_v1','');
+ END IF;
+ RETURN NULL;
+END
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_notify_channel_materialize(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_notify_channel_materialize() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+ IF NEW.status IN ('completed','failed','canceled','interrupted')
+ AND OLD.status IS DISTINCT FROM NEW.status
+ AND EXISTS (SELECT FROM manager_sessions s JOIN manager_conversations c ON c.id=s.conversation_id
+             WHERE s.id=NEW.session_id AND s.mode='chat' AND c.channel_binding_id IS NOT NULL) THEN
+  PERFORM pg_notify('harnessrun_channel_materialize_v1','');
+ END IF;
+ RETURN NULL;
+END
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_notify_runtime_input(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_notify_runtime_input() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+ IF NEW.status='queued' AND NEW.trigger_agent_loop THEN
+  IF TG_OP='INSERT' THEN
+   PERFORM pg_notify('harnessrun_runtime_input_v1', NEW.session_id::text);
+  ELSIF OLD.status IS DISTINCT FROM NEW.status OR OLD.trigger_agent_loop IS DISTINCT FROM NEW.trigger_agent_loop THEN
+   PERFORM pg_notify('harnessrun_runtime_input_v1', NEW.session_id::text);
+  END IF;
+ END IF;
+ RETURN NULL;
+END;
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_notify_runtime_session(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_notify_runtime_session() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+ IF NEW.assignment_id IS DISTINCT FROM OLD.assignment_id OR NEW.stop_revision IS DISTINCT FROM OLD.stop_revision OR NEW.lifecycle IS DISTINCT FROM OLD.lifecycle THEN
+  PERFORM pg_notify('harnessrun_runtime_session_v1', NEW.id::text);
+ END IF;
+ IF OLD.engine_id IS NOT NULL AND NEW.engine_id IS NULL THEN
+  PERFORM pg_notify('harnessrun_runtime_input_v1', NEW.id::text);
+ END IF;
+ RETURN NULL;
+END;
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_notify_safe_card_handoff(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_notify_safe_card_handoff() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+ IF NEW.state='safe' AND OLD.state IS DISTINCT FROM NEW.state THEN
+  PERFORM pg_notify('harnessrun_runtime_boundary_v1', NEW.id::text);
+ END IF;
+ RETURN NULL;
+END;
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_ordinary_chat_input(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_ordinary_chat_input(input_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $_$
+ SELECT CASE WHEN manager_ordinary_chat_source($1) THEN manager_input_actor_allowed($1) ELSE false END;
+$_$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_ordinary_chat_source(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_ordinary_chat_source(input_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $_$
+ SELECT EXISTS (SELECT FROM manager_inputs i JOIN manager_sessions s ON s.id=i.session_id
+ WHERE i.id=$1 AND s.mode='chat' AND i.source_kind='user' AND i.trigger_agent_loop
+ AND NOT EXISTS (SELECT FROM manager_human_chat_inputs h WHERE h.input_id=i.id));
+$_$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_ordinary_task_from_admitted_chat(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_ordinary_task_from_admitted_chat(input_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $_$
+ SELECT CASE WHEN dst.task_execution_epoch IS NULL OR dst.mode<>'task' OR dst.card_handoff_execution
+  OR src.chat_admission_snapshot IS NULL OR dst.trigger_id IS NOT NULL THEN NULL ELSE
+  COALESCE(manager_admitted_chat_input_live(src.id),false)
+  AND manager_execution_epoch_matches(i.id,a.admission_epoch)
+  AND dst.lifecycle='active' AND dst.card_released_at IS NULL
+  AND i.status NOT IN ('rejected','canceled') AND i.seq>dst.stop_input_seq
+  AND i.submitted_by IS NOT DISTINCT FROM src.submitted_by
+  AND i.channel_principal_id IS NOT DISTINCT FROM src.channel_principal_id
+  AND i.channel_generation IS NOT DISTINCT FROM src.channel_generation
+  AND i.web_group_member_epoch IS NOT DISTINCT FROM src.web_group_member_epoch
+ END
+ FROM manager_inputs i JOIN manager_sessions dst ON dst.id=i.session_id AND dst.workspace_id=i.workspace_id
+ JOIN platform_agents a ON a.id=dst.agent_id JOIN manager_tasks k ON k.id=dst.task_id AND k.workspace_id=dst.workspace_id
+ JOIN manager_sessions chat ON chat.id=k.source_chat_session_id AND chat.mode='chat'
+  AND chat.workspace_id=dst.workspace_id AND chat.conversation_id=dst.conversation_id AND chat.agent_id=dst.agent_id
+ JOIN manager_inputs src ON src.id=k.source_chat_input_id AND src.session_id=chat.id
+ WHERE i.id=$1;
+$_$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_planned_task_input_guard(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_planned_task_input_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+ IF EXISTS(SELECT 1 FROM manager_sessions s JOIN manager_tasks t ON t.id=s.task_id WHERE s.id=NEW.session_id AND t.planning_state<>'started') THEN
+ RAISE EXCEPTION 'planned or canceled task cannot receive execution inputs' USING ERRCODE='23514';
+ END IF;
+ RETURN NEW;
+END $$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_queue_chat_intermediate(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_queue_chat_intermediate() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE via_group boolean;
+BEGIN
+ SELECT c.web_group_id IS NOT NULL INTO via_group
+ FROM manager_sessions s JOIN manager_conversations c ON c.id=s.conversation_id
+ WHERE s.id=NEW.session_id AND s.mode='chat'
+ AND (c.channel_binding_id IS NOT NULL OR c.web_group_id IS NOT NULL);
+ IF FOUND THEN
+  INSERT INTO manager_chat_intermediate_replies(message_id,session_id,event_seq,turn_id,web_group)
+  VALUES ((NEW.event->>'message_id')::uuid,NEW.session_id,NEW.seq,(NEW.event->>'turn_id')::uuid,via_group)
+  ON CONFLICT DO NOTHING;
+  IF NOT via_group THEN PERFORM pg_notify('harnessrun_channel_materialize_v1',''); END IF;
+ END IF;
+ RETURN NULL;
+END
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_resolve_task_agent(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_resolve_task_agent() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+ IF NEW.conversation_id IS NOT NULL THEN
+   SELECT agent_id INTO NEW.agent_id FROM manager_conversations WHERE id=NEW.conversation_id AND workspace_id=NEW.workspace_id;
+ END IF;
+ RETURN NEW;
+END $$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_runtime_input_actor_allowed(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_runtime_input_actor_allowed(input_id uuid) RETURNS boolean
+    LANGUAGE plpgsql STABLE
+    AS $_$
+BEGIN
+ RETURN COALESCE(manager_admitted_chat_input_live($1),manager_admitted_task_report_live($1),manager_input_actor_allowed($1),false);
+END;
+$_$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_runtime_input_admission_allowed(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_runtime_input_admission_allowed(input_id uuid) RETURNS boolean
+    LANGUAGE plpgsql STABLE
+    AS $_$
+BEGIN
+ RETURN COALESCE(manager_admitted_chat_input_live($1),manager_admitted_task_report_live($1),manager_input_admission_allowed($1),false);
+END;
+$_$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_set_task_execution_epoch(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_set_task_execution_epoch() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+ IF NEW.mode='task' AND jsonb_typeof(NEW.configuration->'capabilities')='object' THEN
+  SELECT a.chat_lifecycle_epoch INTO NEW.task_execution_epoch FROM platform_agents a
+   WHERE a.id=NEW.agent_id AND a.workspace_id=NEW.workspace_id;
+ END IF;
+ RETURN NEW;
+END;
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_shared_history_allowed(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_shared_history_allowed(query_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT EXISTS(SELECT 1 FROM manager_group_history_queries q JOIN manager_group_history_grants g ON g.input_id=q.input_id AND g.session_id=q.session_id
+ AND g.workspace_id=q.workspace_id AND g.agent_id=q.agent_id AND g.policy_id IS NOT DISTINCT FROM q.policy_id AND g.policy_version=q.policy_version AND g.edge_ordinal=q.edge_ordinal
+ AND g.source_ref=q.source_ref AND g.target_ref=q.target_ref
+ WHERE q.id=query_id AND q.expires_at>now() AND manager_shared_history_grant_allowed(g.id)
+ AND (manager_sharing_scope_key(q.source_ref)=manager_sharing_scope_key(q.target_ref) OR NOT EXISTS(SELECT 1 FROM manager_group_sharing_lineage l WHERE l.workspace_id=q.workspace_id AND l.destination_key=manager_sharing_scope_key(q.source_ref)
+ AND l.source_key<>manager_sharing_scope_key(q.target_ref) AND NOT EXISTS(
+ SELECT 1 FROM manager_group_history_grants ancestor WHERE ancestor.input_id=q.input_id AND manager_sharing_scope_key(ancestor.source_ref)=l.source_key
+ AND manager_sharing_scope_key(ancestor.target_ref)=manager_sharing_scope_key(q.target_ref) AND manager_shared_history_grant_allowed(ancestor.id)))));
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_shared_history_grant_allowed(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_shared_history_grant_allowed(grant_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT EXISTS(SELECT 1 FROM manager_group_history_grants g JOIN manager_group_history_grant_sets gs ON gs.input_id=g.input_id
+ JOIN manager_inputs i ON i.id=g.input_id JOIN manager_sessions s ON s.id=g.session_id AND i.session_id=s.id
+ JOIN manager_turns t ON t.id=s.active_turn_id AND t.input_id=i.id
+ LEFT JOIN platform_group_sharing_policies p ON p.id=g.policy_id LEFT JOIN platform_group_sharing_edges e ON e.policy_id=p.id AND e.ordinal=g.edge_ordinal
+ WHERE g.id=grant_id AND g.workspace_id=s.workspace_id AND g.agent_id=s.agent_id AND gs.session_id=s.id
+ AND s.engine_id=gs.engine_id AND s.assignment_id=gs.assignment_id AND s.generation=gs.generation
+ AND t.assignment_id=s.assignment_id AND t.generation=s.generation AND t.status='running' AND i.status='started' AND i.turn_id=t.id
+ AND s.lifecycle='active' AND s.stop_revision=s.applied_stop_revision AND manager_input_actor_allowed(i.id)
+ AND ((g.grant_kind='self' AND g.policy_id IS NULL AND g.source_ref=g.target_ref AND g.source_ref->>'kind'='group') OR (g.grant_kind='policy' AND p.workspace_id=g.workspace_id AND p.agent_id=g.agent_id AND p.enabled AND p.version=g.policy_version
+ AND e.source_ref=g.source_ref AND e.target_ref=g.target_ref))
+ AND manager_sharing_ref_current(g.source_ref,g.workspace_id,g.agent_id) AND manager_sharing_target_matches(i.id,g.target_ref));
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_shared_history_record_read(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_shared_history_record_read(query_id uuid) RETURNS boolean
+    LANGUAGE plpgsql
+    AS $$
+ DECLARE q manager_group_history_queries%ROWTYPE;
+ BEGIN
+ SELECT * INTO q FROM manager_group_history_queries WHERE id=query_id;
+ IF NOT FOUND OR q.status<>'completed' THEN RETURN false; END IF;
+ PERFORM pg_advisory_xact_lock(hashtextextended('sharing-lineage:'||q.workspace_id::text,0));
+ IF NOT manager_shared_history_allowed(q.id) THEN RETURN false; END IF;
+ INSERT INTO manager_group_sharing_lineage(workspace_id,destination_key,source_key,source_ref)
+ VALUES(q.workspace_id,manager_sharing_scope_key(q.target_ref),manager_sharing_scope_key(q.source_ref),q.source_ref) ON CONFLICT DO NOTHING;
+ INSERT INTO manager_group_sharing_lineage(workspace_id,destination_key,source_key,source_ref)
+ SELECT q.workspace_id,manager_sharing_scope_key(q.target_ref),l.source_key,l.source_ref FROM manager_group_sharing_lineage l
+ WHERE l.workspace_id=q.workspace_id AND l.destination_key=manager_sharing_scope_key(q.source_ref) ON CONFLICT DO NOTHING;
+ INSERT INTO manager_group_history_reads(query_id,workspace_id,session_id,input_id,policy_id,policy_version,source_ref,target_ref)
+ VALUES(q.id,q.workspace_id,q.session_id,q.input_id,q.policy_id,q.policy_version,q.source_ref,q.target_ref) ON CONFLICT DO NOTHING;
+ RETURN true;
+ END;
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_sharing_ref_current(jsonb, uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_sharing_ref_current(ref jsonb, workspace uuid, agent uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT ref->>'workspace_id'=workspace::text AND ref->>'agent_id'=agent::text AND CASE
+ WHEN ref->>'provider'='web' THEN CASE WHEN ref->>'kind'='user' THEN EXISTS(
+ SELECT 1 FROM platform_members m WHERE m.workspace_id=workspace AND m.user_id::text=ref->>'external_id' AND m.status='active')
+ WHEN ref->>'kind'='group' THEN EXISTS(SELECT 1 FROM platform_web_groups g JOIN platform_web_group_agents a ON a.group_id=g.id AND a.workspace_id=g.workspace_id
+ WHERE g.workspace_id=workspace AND a.agent_id=agent AND g.id::text=ref->>'external_id' AND g.status='active' AND a.status='active'
+ AND g.admission_epoch::text=ref->>'group_epoch' AND a.admission_epoch::text=ref->>'agent_epoch') ELSE false END
+ ELSE EXISTS(SELECT 1 FROM platform_channel_bindings b WHERE b.id::text=ref->>'binding_id' AND b.workspace_id=workspace AND b.agent_id=agent
+ AND b.enabled AND b.provider=ref->>'provider' AND b.external_tenant_id<>'' AND b.external_tenant_id=ref->>'tenant_id'
+ AND b.identity_epoch::text=ref->>'identity_epoch' AND b.connection_generation::text=ref->>'connection_generation'
+ AND (ref->>'kind'='user' OR b.config_revision::text=ref->>'config_revision') AND (b.provider='feishu' OR b.identity_verified_generation=b.connection_generation)
+ AND CASE WHEN ref->>'kind'='group' THEN manager_channel_group_allowed(b.id,b.identity_epoch,b.external_tenant_id,ref->>'external_id','') AND (
+ EXISTS(SELECT 1 FROM platform_channel_group_candidates x WHERE x.binding_id=b.id AND x.external_chat_id=ref->>'external_id' AND x.identity_epoch=b.identity_epoch AND x.connection_generation=b.connection_generation AND x.config_revision=b.config_revision AND x.external_tenant_id=b.external_tenant_id AND x.expires_at>now())
+ OR EXISTS(SELECT 1 FROM platform_channel_observed_chats x WHERE x.binding_id=b.id AND x.identity_epoch=b.identity_epoch AND x.external_tenant_id=b.external_tenant_id AND x.external_chat_id=ref->>'external_id'))
+ WHEN ref->>'kind'='user' THEN CASE WHEN b.provider='wecom' THEN EXISTS(SELECT 1 FROM platform_wecom_identity_mappings m WHERE m.binding_id=b.id AND m.identity_epoch=b.identity_epoch AND m.connection_generation=b.connection_generation AND m.callback_user_id=ref->>'external_id')
+ ELSE EXISTS(SELECT 1 FROM platform_channel_directory_state d JOIN platform_channel_directory_users u ON u.binding_id=d.binding_id WHERE d.binding_id=b.id AND d.identity_epoch=b.identity_epoch AND d.connection_generation=b.connection_generation AND d.external_tenant_id=b.external_tenant_id AND d.expires_at>now() AND d.full_snapshot AND u.user_id=ref->>'external_id' AND u.status='active') END ELSE false END) END;
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_sharing_scope_key(jsonb); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_sharing_scope_key(ref jsonb) RETURNS text
+    LANGUAGE sql IMMUTABLE
+    AS $$
+ SELECT jsonb_build_array(ref->>'workspace_id',ref->>'provider',CASE WHEN ref->>'provider'='wecom' AND ref->>'kind'='group' THEN '' ELSE COALESCE(ref->>'tenant_id','') END,ref->>'kind',COALESCE(ref->>'identity_namespace',''),ref->>'external_id')::text;
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_sharing_target_matches(uuid, jsonb); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_sharing_target_matches(input uuid, ref jsonb) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT EXISTS(SELECT 1 FROM manager_inputs i JOIN manager_sessions s ON s.id=i.session_id JOIN manager_conversations c ON c.id=s.conversation_id
+ LEFT JOIN manager_channel_principals p ON p.id=i.channel_principal_id
+ WHERE i.id=input AND i.source_kind='user' AND (s.mode='task' OR manager_ordinary_chat_input(i.id)) AND s.trigger_id IS NULL
+ AND manager_sharing_ref_current(ref,s.workspace_id,s.agent_id)
+ AND CASE WHEN ref->>'provider'='web' THEN c.channel_binding_id IS NULL AND CASE WHEN ref->>'kind'='group' THEN c.web_group_id::text=ref->>'external_id'
+ AND c.web_group_epoch::text=ref->>'group_epoch' AND c.web_group_agent_epoch::text=ref->>'agent_epoch'
+ ELSE c.web_group_id IS NULL AND c.created_by::text=ref->>'external_id' AND i.submitted_by::text=ref->>'external_id' END
+ ELSE c.channel_binding_id::text=ref->>'binding_id' AND c.channel_identity_epoch::text=ref->>'identity_epoch' AND c.channel_tenant_id=ref->>'tenant_id'
+ AND CASE WHEN ref->>'kind'='group' THEN c.channel_chat_type='group' AND c.external_chat_id=ref->>'external_id'
+ ELSE c.channel_chat_type='direct' AND c.channel_created_by=p.id AND p.external_user_id=ref->>'external_id' END END);
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_task_card_confirmation_current(manager_human_requests, manager_sessions); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_task_card_confirmation_current(r manager_human_requests, s manager_sessions) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT EXISTS(
+  SELECT FROM manager_tasks k JOIN manager_task_card_editions e ON (e.task_id,e.edition)=(k.id,k.card_edition)
+  LEFT JOIN manager_sessions ex ON ex.task_id=k.id
+  WHERE k.id=r.card_task_id AND r.card_gate_released_at IS NULL
+   AND k.workspace_id=r.workspace_id AND k.card_edition=r.card_edition
+   AND e.state IN ('working','awaiting_files') AND COALESCE(ex.id,k.source_chat_session_id)=s.id
+ );
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_task_report_origin_live(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_task_report_origin_live(report_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $_$
+ SELECT CASE WHEN origin.chat_admission_snapshot IS NULL THEN NULL ELSE
+ manager_admitted_chat_input_live(origin.id) AND origin.session_id=r.target_session_id
+  AND origin.workspace_id=r.workspace_id AND dst.mode='chat'
+  AND dst.workspace_id=r.workspace_id AND dst.conversation_id=k.conversation_id
+  AND src.session_id=execution.id AND src.workspace_id=r.workspace_id AND execution.mode='task'
+  AND k.workspace_id=r.workspace_id AND k.source_chat_input_id=origin.id AND k.source_chat_session_id=dst.id
+ END
+ FROM manager_task_reports r JOIN manager_sessions dst ON dst.id=r.target_session_id
+ LEFT JOIN manager_inputs origin ON origin.id=r.origin_chat_input_id
+ JOIN manager_inputs src ON src.id=r.source_input_id
+ JOIN manager_sessions execution ON execution.id=src.session_id
+ JOIN manager_tasks k ON k.id=execution.task_id
+ WHERE r.id=$1;
+$_$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_task_space_actor_allowed(uuid, text, uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_task_space_actor_allowed(space uuid, actor text, employee uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT EXISTS(SELECT 1 FROM manager_task_spaces p JOIN manager_task_space_agents g ON g.task_space_id=p.id
+ JOIN platform_members m ON m.workspace_id=p.workspace_id AND m.user_id::text=actor AND m.status='active'
+ JOIN platform_agents a ON a.id=g.agent_id AND a.workspace_id=p.workspace_id
+ WHERE p.id=space AND p.lifecycle='active' AND g.agent_id=employee AND g.status='active'
+ AND CASE WHEN p.debug_package_ids IS NULL
+   THEN p.created_by::text=actor AND platform_agent_web_allowed(p.workspace_id,employee,m.user_id)
+   ELSE a.enabled AND platform_can_manage_agent(p.workspace_id,employee,m.user_id)
+ END);
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_trigger_admin_allowed(uuid, text); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_trigger_admin_allowed(trigger_id uuid, actor text) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT EXISTS(SELECT 1 FROM manager_triggers t JOIN platform_members m ON m.workspace_id=t.workspace_id AND m.user_id=t.created_by WHERE t.id=trigger_id AND t.created_by::text=actor AND m.status='active' AND m.role IN ('owner','admin'));
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_trigger_handoff_version_live(uuid, uuid, uuid, bigint); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_trigger_handoff_version_live(trigger_id uuid, workspace_id uuid, agent_id uuid, binding_version bigint) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $_$
+ SELECT EXISTS(SELECT FROM manager_triggers tr WHERE tr.id=$1 AND tr.workspace_id=$2 AND tr.agent_id=$3
+  AND tr.enabled AND $4 BETWEEN tr.min_execution_version AND tr.version);
+$_$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_trigger_input_allowed(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_trigger_input_allowed(input_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $_$
+ SELECT EXISTS(SELECT FROM manager_inputs i JOIN manager_trigger_events e ON e.id=i.trigger_event_id
+ JOIN manager_sessions s ON s.id=i.session_id JOIN manager_tasks k ON k.id=s.task_id
+ JOIN manager_triggers t ON t.id=e.trigger_id JOIN platform_agents a ON a.id=t.agent_id
+ JOIN manager_task_spaces p ON p.id=s.task_space_id
+ WHERE i.id=$1 AND t.enabled AND a.enabled AND p.lifecycle='active' AND s.lifecycle='active'
+ AND e.workspace_id=t.workspace_id AND e.workspace_id=i.workspace_id AND e.agent_id=t.agent_id
+ AND s.workspace_id=t.workspace_id AND s.agent_id=t.agent_id
+ AND k.workspace_id=t.workspace_id AND k.agent_id=t.agent_id AND p.workspace_id=t.workspace_id
+ AND k.task_space_id=p.id AND s.trigger_id=t.id AND k.trigger_id=t.id
+ AND k.trigger_version=s.trigger_version AND s.trigger_version>=t.min_execution_version
+ AND e.binding_version BETWEEN s.trigger_version AND t.version
+ AND e.task_id=k.id AND e.session_id=s.id AND e.input_id=i.id AND e.status='accepted'
+ AND i.submitted_by IS NULL AND i.channel_principal_id IS NULL);
+$_$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_turn_accepts_tool_calls(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_turn_accepts_tool_calls(p_turn uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT NOT EXISTS(SELECT FROM manager_human_requests r
+                   WHERE r.turn_id=p_turn)
+    AND NOT EXISTS(SELECT FROM manager_task_card_handoffs h WHERE h.source_turn_id=p_turn)
+    AND NOT EXISTS(SELECT FROM manager_work_boundaries b WHERE b.turn_id=p_turn)
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_conversations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_conversations (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    agent_id uuid NOT NULL,
+    created_by uuid,
+    title text,
+    lifecycle text DEFAULT 'active'::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    archived_at timestamp with time zone,
+    web_user_id uuid,
+    channel_created_by uuid,
+    channel_binding_id uuid,
+    external_chat_id text,
+    channel_identity_epoch bigint DEFAULT 1 NOT NULL,
+    channel_tenant_id text DEFAULT ''::text NOT NULL,
+    channel_chat_type text,
+    channel_thread_id text DEFAULT ''::text NOT NULL,
+    web_group_id uuid,
+    web_group_epoch bigint,
+    web_group_agent_epoch bigint,
+    web_group_boundary bigint DEFAULT 0 NOT NULL,
+    system_owned boolean DEFAULT false NOT NULL,
+    last_message_at timestamp with time zone,
+    workspace_mcp boolean DEFAULT false NOT NULL,
+    mcp_actor_id uuid GENERATED ALWAYS AS (
+CASE
+    WHEN workspace_mcp THEN web_user_id
+    ELSE NULL::uuid
+END) STORED,
+    CONSTRAINT manager_channel_thread_check CHECK (((channel_binding_id IS NOT NULL) OR (channel_thread_id = ''::text))),
+    CONSTRAINT manager_conversation_channel CHECK ((((channel_created_by IS NULL) OR (channel_binding_id IS NOT NULL)) AND ((channel_binding_id IS NULL) OR (((channel_created_by IS NOT NULL) OR system_owned) AND (web_user_id IS NULL) AND (external_chat_id IS NOT NULL) AND (channel_chat_type IS NOT NULL))))),
+    CONSTRAINT manager_conversation_creator CHECK ((((((created_by IS NOT NULL))::integer + ((channel_created_by IS NOT NULL))::integer) + (system_owned)::integer) = 1)),
+    CONSTRAINT manager_conversation_system_group CHECK (((NOT system_owned) OR ((web_group_id IS NOT NULL) OR ((channel_binding_id IS NOT NULL) AND (channel_chat_type = 'group'::text))))),
+    CONSTRAINT manager_conversations_channel_chat_type_check CHECK ((channel_chat_type = ANY (ARRAY['direct'::text, 'group'::text]))),
+    CONSTRAINT manager_conversations_check CHECK (((lifecycle = 'archived'::text) = (archived_at IS NOT NULL))),
+    CONSTRAINT manager_conversations_lifecycle_check CHECK ((lifecycle = ANY (ARRAY['active'::text, 'archived'::text]))),
+    CONSTRAINT manager_conversations_title_check CHECK (((length(title) >= 1) AND (length(title) <= 200))),
+    CONSTRAINT manager_mcp_creator CHECK (((NOT workspace_mcp) OR ((web_user_id IS NOT NULL) AND (created_by = web_user_id) AND (web_group_id IS NULL) AND (channel_binding_id IS NULL)))),
+    CONSTRAINT manager_web_direct_owner CHECK (((web_user_id IS NULL) OR (web_user_id = created_by))),
+    CONSTRAINT manager_web_group_origin CHECK (((web_group_id IS NULL) OR ((channel_binding_id IS NULL) AND (web_user_id IS NULL) AND (web_group_epoch > 0) AND (web_group_agent_epoch > 0))))
+);
+
+
+--
+-- Name: manager_web_chat_allowed(manager_conversations, uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_web_chat_allowed(c manager_conversations, actor uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+  SELECT c.web_user_id=actor OR (c.workspace_mcp AND platform_agent_web_allowed(c.workspace_id,c.agent_id,actor))
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_web_group_actor_allowed(uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_web_group_actor_allowed(conversation uuid, actor uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT EXISTS(SELECT 1 FROM manager_conversations c JOIN platform_web_groups g ON g.id=c.web_group_id
+ JOIN platform_web_group_agents ga ON ga.group_id=g.id AND ga.agent_id=c.agent_id
+ WHERE c.id=conversation AND c.lifecycle='active' AND c.web_group_epoch=g.admission_epoch
+ AND c.web_group_agent_epoch=ga.admission_epoch
+ AND platform_web_group_agent_allowed(c.workspace_id,g.id,c.agent_id,actor)); $$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_web_task_card_can_comment(uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_web_task_card_can_comment(card uuid, actor uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT EXISTS (SELECT FROM manager_tasks k
+ JOIN platform_members m ON m.workspace_id=k.workspace_id AND m.user_id=actor AND m.status='active'
+ JOIN platform_accounts a ON a.id=m.user_id AND a.mcp_workspace_id IS NULL
+ WHERE k.id=card AND k.card_title IS NOT NULL AND k.planning_state='started'
+ AND (platform_can_manage_agent(k.workspace_id,k.agent_id,actor)
+ OR EXISTS(SELECT FROM manager_inputs i WHERE i.id=k.source_chat_input_id AND i.session_id=k.source_chat_session_id
+ AND i.workspace_id=k.workspace_id AND i.source_kind='user' AND i.channel_principal_id IS NULL AND i.submitted_by=actor)));
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_work_cancel_event(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_work_cancel_event() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+ INSERT INTO manager_work_events(work_item_id,kind) VALUES(NEW.id,'cancelled');
+ RETURN NEW;
+END $$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_work_file_allowed(uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_work_file_allowed(grant_id uuid, file_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $_$
+WITH RECURSIVE chain AS (
+ SELECT s.boundary_id,s.parent_boundary_id FROM manager_work_file_selections s WHERE s.boundary_id=$1 AND s.file_id=$2
+ UNION ALL SELECT s.boundary_id,s.parent_boundary_id FROM chain c JOIN manager_work_file_selections s ON s.boundary_id=c.parent_boundary_id AND s.file_id=$2)
+ SELECT EXISTS(SELECT FROM chain) AND NOT EXISTS(SELECT FROM chain c JOIN manager_work_boundaries b ON b.id=c.boundary_id
+ JOIN manager_sessions src ON src.id=b.session_id JOIN platform_agents e ON e.id=src.agent_id
+ JOIN manager_inputs source_input ON source_input.id=b.input_id
+ LEFT JOIN manager_work_assignments source_assignment ON source_assignment.id=source_input.work_assignment_id
+ JOIN manager_work_items w ON w.id=b.work_item_id JOIN manager_sessions root ON root.id=w.root_session_id
+ JOIN platform_agents root_agent ON root_agent.id=root.agent_id JOIN manager_inputs authority ON authority.id=w.authority_input_id
+ LEFT JOIN platform_agents target ON target.id=NULLIF(b.payload->>'target_employee_id','')::uuid
+ WHERE b.state<>'committed' OR (source_assignment.id IS NOT NULL AND NOT manager_work_receiver_allows(e.id,source_assignment.source_agent_id))
+ OR NOT root_agent.enabled OR authority.admission_epoch<>root_agent.admission_epoch OR source_input.admission_epoch<>e.admission_epoch OR NOT e.enabled OR src.lifecycle<>'active' OR src.stop_revision<>b.stop_revision
+ OR root.lifecycle<>'active' OR root.stop_revision<>w.root_stop_revision OR NOT manager_input_actor_before_work_items(w.authority_input_id)
+ OR (b.kind='handoff' AND (NOT target.enabled OR target.admission_epoch<>b.target_epoch OR NOT manager_work_receiver_allows(target.id,src.agent_id))));
+$_$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_work_input_allowed(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_work_input_allowed(input_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT manager_work_input_before_policy(input_id) AND EXISTS(SELECT FROM manager_inputs i JOIN manager_work_assignments a
+ ON a.id=i.work_assignment_id WHERE i.id=input_id AND manager_work_receiver_allows(a.target_agent_id,a.source_agent_id));
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_work_input_before_policy(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_work_input_before_policy(input_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $_$
+ SELECT EXISTS(
+ SELECT 1 FROM manager_inputs i
+ JOIN manager_work_assignments a ON a.id=i.work_assignment_id AND a.session_id=i.session_id
+ JOIN manager_work_items w ON w.id=a.work_item_id AND w.workspace_id=i.workspace_id
+ JOIN manager_sessions s ON s.id=a.session_id AND s.workspace_id=w.workspace_id AND s.task_space_id=w.task_space_id AND s.agent_id=a.target_agent_id
+ JOIN manager_task_spaces p ON p.id=w.task_space_id AND p.lifecycle='active'
+ JOIN platform_agents e ON e.id=a.target_agent_id AND e.enabled
+ JOIN manager_sessions root ON root.id=w.root_session_id AND root.lifecycle='active' AND root.stop_revision=w.root_stop_revision
+ JOIN platform_agents ra ON ra.id=root.agent_id AND ra.enabled
+ JOIN manager_inputs authority ON authority.id=w.authority_input_id AND authority.session_id=root.id AND authority.admission_epoch=ra.admission_epoch
+ LEFT JOIN manager_conversations c ON c.id=root.conversation_id
+ LEFT JOIN manager_task_spaces rs ON rs.id=root.task_space_id
+ WHERE i.id=$1 AND i.admission_epoch=e.admission_epoch AND w.status='working' AND w.current_assignment_id=a.id
+ AND COALESCE(c.lifecycle,rs.lifecycle)='active' AND manager_input_actor_before_work_items(w.authority_input_id)
+ AND (i.source_kind IN ('work_item_assignment','work_item_amendment') OR EXISTS(
+   SELECT 1 FROM manager_human_requests h JOIN manager_inputs original ON original.id=h.authority_input_id
+   WHERE h.id=i.human_request_id AND h.resume_input_id=i.id AND (h.state='approved' OR (h.state='revised' AND h.answer->>'decision'='revise')) AND h.session_id=s.id
+   AND original.work_assignment_id=a.id AND original.source_kind IN ('work_item_assignment','work_item_amendment')
+   AND (manager_human_recipient_name(w.workspace_id,e.id,h.recipient,false) IS NOT NULL))));
+$_$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_work_package_allows(jsonb, uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_work_package_allows(p jsonb, source uuid) RETURNS boolean
+    LANGUAGE sql IMMUTABLE
+    AS $$
+ SELECT COALESCE((p->>'enabled')::boolean,false) AND manager_work_scope_allows(p->'work_scope',source);
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_work_receiver_allows(uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_work_receiver_allows(target uuid, source uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT COALESCE((SELECT manager_work_scope_allows(scope,source) FROM platform_work_receivers WHERE agent_id=target),true);
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_work_result_allowed(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_work_result_allowed(input_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $_$
+ SELECT EXISTS(SELECT 1 FROM manager_inputs i JOIN manager_work_boundaries b ON b.id=i.work_submission_id
+ JOIN manager_work_items w ON w.id=b.work_item_id AND w.root_session_id=i.session_id
+ JOIN manager_sessions s ON s.id=i.session_id
+ JOIN manager_inputs original ON original.id=w.authority_input_id AND original.session_id=s.id
+ WHERE i.id=$1 AND b.kind='submit' AND b.state='committed'
+ AND w.current_submission_id=b.id AND w.status IN ('awaiting_acceptance','completed')
+ AND s.stop_revision=w.root_stop_revision
+ AND i.admission_epoch=original.admission_epoch
+ AND i.submitted_by IS NOT DISTINCT FROM original.submitted_by
+ AND i.channel_principal_id IS NOT DISTINCT FROM original.channel_principal_id
+ AND i.channel_generation IS NOT DISTINCT FROM original.channel_generation
+ AND i.trigger_event_id IS NOT DISTINCT FROM original.trigger_event_id
+ AND manager_input_actor_before_work_items(original.id));
+$_$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_work_review_ready(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_work_review_ready(session_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT EXISTS(SELECT FROM manager_sessions s WHERE s.id=session_id AND (
+ EXISTS(SELECT FROM platform_model_profiles p WHERE p.id=NULLIF(s.configuration->>'model_profile_id','')::uuid AND p.workspace_id=s.workspace_id AND p.enabled AND p.validated AND p.protocol=s.configuration->>'protocol' AND p.base_url=s.configuration->>'base_url' AND p.model_id=s.configuration->>'model_id')
+ OR EXISTS(SELECT FROM platform_proxy_models p JOIN platform_agent_model_keys k ON k.agent_id=s.agent_id
+ WHERE p.id=NULLIF(s.configuration->>'platform_model_id','')::uuid AND p.protocol=s.configuration->>'protocol' AND p.enabled AND p.validated)));
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_work_scope_allows(jsonb, uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_work_scope_allows(scope jsonb, source uuid) RETURNS boolean
+    LANGUAGE sql IMMUTABLE
+    AS $$
+ SELECT CASE scope->>'mode' WHEN 'inherit' THEN true WHEN 'all' THEN true
+ WHEN 'allowlist' THEN COALESCE(scope->'employee_ids' ? source::text,false)
+ WHEN 'denylist' THEN NOT COALESCE(scope->'employee_ids' ? source::text,false) ELSE false END;
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_work_started(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION manager_work_started() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+ INSERT INTO manager_work_events(work_item_id,kind,agent_id,turn_id)
+ SELECT a.work_item_id,'started',a.target_agent_id,NEW.id FROM manager_inputs i JOIN manager_work_assignments a ON a.id=i.work_assignment_id
+ WHERE i.id=NEW.input_id AND i.source_kind='work_item_assignment';
+ RETURN NEW;
+END $$;
+-- +goose StatementEnd
+
+
+--
+-- Name: platform_agent_usage_projection(jsonb, text, uuid, bigint); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION platform_agent_usage_projection(config jsonb, provider text, binding uuid, epoch bigint) RETURNS jsonb
+    LANGUAGE sql IMMUTABLE
+    AS $$
+ WITH selectors AS (
+ SELECT side,s FROM (VALUES ('allow'),('deny')) sides(side),LATERAL jsonb_array_elements(COALESCE(config->'access'->side,'[]'::jsonb)) s
+ WHERE s->>'channel'=provider AND (provider='web' OR (s->>'binding_id'=binding::text AND s->>'identity_epoch'=epoch::text))
+ ), parts AS (
+ SELECT jsonb_build_object(
+ 'mode',COALESCE(config#>>'{access,mode}','allowlist'),'group_members_enabled',COALESCE((config#>>'{access,group_members_enabled}')::boolean,true),
+ 'allow_ids',COALESCE((SELECT jsonb_agg(s->>'id') FROM selectors WHERE side='allow' AND s->>'kind'='user'),'[]'::jsonb),
+ 'deny_ids',COALESCE((SELECT jsonb_agg(s->>'id') FROM selectors WHERE side='deny' AND s->>'kind'='user'),'[]'::jsonb),
+ 'allow_chat_ids',COALESCE((SELECT jsonb_agg(s->>'id') FROM selectors WHERE side='allow' AND s->>'kind'='group'),'[]'::jsonb),
+ 'deny_chat_ids',COALESCE((SELECT jsonb_agg(s->>'id') FROM selectors WHERE side='deny' AND s->>'kind'='group'),'[]'::jsonb),
+ 'allow_department_ids',COALESCE((SELECT jsonb_agg(s->>'id') FROM selectors WHERE side='allow' AND s->>'kind'='department'),'[]'::jsonb),
+ 'deny_department_ids',COALESCE((SELECT jsonb_agg(s->>'id') FROM selectors WHERE side='deny' AND s->>'kind'='department'),'[]'::jsonb),
+ 'allow_department_rules',COALESCE((SELECT jsonb_agg(jsonb_build_object('department_id',s->>'id','include_descendants',COALESCE((s->>'include_descendants')::boolean,false))) FROM selectors WHERE side='allow' AND s->>'kind'='department'),'[]'::jsonb),
+ 'deny_department_rules',COALESCE((SELECT jsonb_agg(jsonb_build_object('department_id',s->>'id','include_descendants',COALESCE((s->>'include_descendants')::boolean,false))) FROM selectors WHERE side='deny' AND s->>'kind'='department'),'[]'::jsonb)
+ ) AS access
+ )
+ SELECT jsonb_build_object('access',access,'trigger',jsonb_build_object(
+ 'mention',CASE WHEN provider IN ('dingtalk','wecom') THEN true ELSE COALESCE((config#>>'{trigger,mention}')::boolean,true) END,
+ 'keywords',COALESCE((SELECT jsonb_agg(r->>'text') FROM jsonb_array_elements(COALESCE(config#>'{trigger,keywords}','[]'::jsonb)) r WHERE provider IN ('web','feishu') AND r->'channels' ? provider AND COALESCE((r->>'enabled')::boolean,true)),'[]'::jsonb),
+ 'regexes',COALESCE((SELECT jsonb_agg(r->>'text') FROM jsonb_array_elements(COALESCE(config#>'{trigger,regexes}','[]'::jsonb)) r WHERE provider IN ('web','feishu') AND r->'channels' ? provider AND COALESCE((r->>'enabled')::boolean,true)),'[]'::jsonb)),
+ 'history',jsonb_build_object('enabled',COALESCE((config#>>'{history,enabled}')::boolean,false) AND provider IN ('web','feishu','wecom') AND COALESCE(config#>'{history,channels}','[]'::jsonb) ? provider,'limit',COALESCE((config#>>'{history,limit}')::integer,20))) FROM parts;
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: platform_agent_web_allowed(uuid, uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION platform_agent_web_allowed(workspace uuid, agent uuid, actor uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $_$
+ SELECT EXISTS(SELECT 1 FROM platform_agents a JOIN platform_members m ON m.workspace_id=a.workspace_id AND m.user_id=$3 AND m.status='active'
+ CROSS JOIN LATERAL (SELECT platform_agent_usage_projection(a.usage_config,'web',NULL,0)->'access' AS access) p
+ WHERE a.workspace_id=$1 AND a.id=$2 AND a.enabled AND (EXISTS(SELECT FROM platform_accounts ac WHERE ac.id=$3 AND ac.mcp_workspace_id=$1)
+ OR (NOT (p.access->'deny_ids' ? $3::text) AND (p.access->>'mode'='all' OR p.access->'allow_ids' ? $3::text))));
+$_$;
+-- +goose StatementEnd
+
+
+--
+-- Name: platform_assistant_default_model(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION platform_assistant_default_model(w uuid) RETURNS TABLE(model_profile_id uuid, platform_model_id uuid)
+    LANGUAGE sql STABLE
+    AS $$
+    SELECT candidate.local_id, candidate.official_id
+    FROM (
+        SELECT id AS local_id, NULL::uuid AS official_id, 0 AS priority
+        FROM platform_model_profiles
+        WHERE workspace_id=w AND is_default AND enabled AND validated
+        UNION ALL
+        SELECT NULL::uuid, id, 1
+        FROM platform_proxy_models WHERE is_default AND enabled AND validated
+    ) candidate
+    ORDER BY candidate.priority, COALESCE(candidate.local_id,candidate.official_id) LIMIT 1
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: platform_bump_chat_lifecycle_epoch(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION platform_bump_chat_lifecycle_epoch() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+ IF NEW.enabled IS DISTINCT FROM OLD.enabled THEN
+  NEW.chat_lifecycle_epoch := OLD.chat_lifecycle_epoch+1;
+ END IF;
+ RETURN NEW;
+END;
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: platform_can_manage_agent(uuid, uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION platform_can_manage_agent(workspace uuid, employee uuid, actor uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+    SELECT EXISTS (
+        SELECT FROM platform_agents a
+        JOIN platform_members m ON m.workspace_id=a.workspace_id
+        WHERE a.workspace_id=workspace AND a.id=employee AND m.user_id=actor AND m.status='active'
+        AND (m.role IN ('owner', 'admin') OR a.creator_account_id=m.user_id OR EXISTS (
+            SELECT FROM platform_agent_maintainers g
+            WHERE g.workspace_id=a.workspace_id AND g.agent_id=a.id AND g.user_id=m.user_id
+        ))
+    )
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: platform_channel_actor_access_allowed(uuid, jsonb, text, boolean); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION platform_channel_actor_access_allowed(binding uuid, policy jsonb, person text, group_chat boolean) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT NOT COALESCE(policy->'deny_ids','[]'::jsonb) ? person
+ AND NOT COALESCE(platform_channel_directory_department_match(binding,person,COALESCE(NULLIF(policy->'deny_department_rules','null'::jsonb),policy->'deny_department_ids')),true)
+ AND ((group_chat AND COALESCE((policy->>'group_members_enabled')::boolean,false)) OR policy->>'mode' IN ('all','denylist')
+ OR (policy->>'mode'='allowlist' AND (COALESCE(policy->'allow_ids','[]'::jsonb) ? person
+ OR COALESCE(platform_channel_directory_department_match(binding,person,COALESCE(NULLIF(policy->'allow_department_rules','null'::jsonb),policy->'allow_department_ids')),false))));
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: platform_channel_directory_department_match(uuid, text, jsonb); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION platform_channel_directory_department_match(binding uuid, person text, departments jsonb) RETURNS boolean
+    LANGUAGE plpgsql STABLE
+    AS $$
+DECLARE member_departments jsonb; rule jsonb; target text; recursive boolean; start_id text; next_id text; parent text; visited text[]; uncertain boolean := false; steps integer := 0;
+BEGIN
+ IF jsonb_array_length(COALESCE(departments,'[]'::jsonb))=0 THEN RETURN false; END IF;
+ SELECT u.department_ids INTO member_departments FROM platform_channel_directory_users u
+ JOIN platform_channel_directory_state d ON d.binding_id=u.binding_id JOIN platform_channel_bindings b ON b.id=d.binding_id
+ WHERE u.binding_id=binding AND u.user_id=person AND u.memberships_known AND u.status<>'inactive'
+ AND d.full_snapshot AND d.expires_at>now() AND b.enabled AND b.identity_epoch=d.identity_epoch
+ AND b.connection_generation=d.connection_generation AND (b.provider='feishu' OR b.identity_verified_generation=b.connection_generation) AND b.external_tenant_id<>'' AND b.external_tenant_id=d.external_tenant_id;
+ IF NOT FOUND THEN RETURN NULL; END IF;
+ -- Resolve all direct evidence before spending the bounded ancestor budget.
+ FOR rule IN SELECT value FROM jsonb_array_elements(departments) LOOP
+  target := CASE WHEN jsonb_typeof(rule)='string' THEN rule#>>'{}' ELSE rule->>'department_id' END;
+  IF member_departments ? target THEN RETURN true; END IF;
+ END LOOP;
+ FOR rule IN SELECT value FROM jsonb_array_elements(departments) LOOP
+  target := CASE WHEN jsonb_typeof(rule)='string' THEN rule#>>'{}' ELSE rule->>'department_id' END;
+  recursive := COALESCE((rule->>'include_descendants')::boolean,false);
+  IF target IS NULL OR target='' THEN uncertain:=true; CONTINUE; END IF;
+  IF member_departments ? target THEN RETURN true; END IF;
+  IF NOT recursive THEN CONTINUE; END IF;
+  FOR start_id IN SELECT jsonb_array_elements_text(member_departments) LOOP
+   next_id:=start_id; visited:=ARRAY[]::text[];
+   WHILE next_id<>'' LOOP
+    IF next_id=ANY(visited) OR cardinality(visited)>=100 THEN uncertain:=true; EXIT; END IF;
+    IF next_id=target THEN RETURN true; END IF;
+    visited:=array_append(visited,next_id);
+    steps:=steps+1;
+    IF steps>10000 THEN RETURN NULL; END IF;
+    SELECT parent_id INTO parent FROM platform_channel_directory_departments WHERE binding_id=binding AND department_id=next_id;
+    IF NOT FOUND THEN uncertain:=true; EXIT; END IF;
+    next_id:=parent;
+   END LOOP;
+  END LOOP;
+ END LOOP;
+ IF uncertain THEN RETURN NULL; END IF;
+ RETURN false;
+END;
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: platform_channel_directory_display_name(uuid, bigint, text, text); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION platform_channel_directory_display_name(binding uuid, epoch bigint, tenant text, person text) RETURNS text
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT u.display_name FROM platform_channel_directory_users u
+ JOIN platform_channel_directory_state d ON d.binding_id=u.binding_id
+ JOIN platform_channel_bindings b ON b.id=d.binding_id
+ WHERE u.binding_id=binding AND u.user_id=person AND u.status='active' AND d.full_snapshot AND d.expires_at>now()
+ AND b.enabled AND (b.provider='feishu' OR b.identity_verified_generation=b.connection_generation) AND b.identity_epoch=epoch AND d.identity_epoch=b.identity_epoch
+ AND b.connection_generation=d.connection_generation
+ AND b.external_tenant_id=tenant AND d.external_tenant_id=tenant;
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: platform_check_oauth_client_owner(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION platform_check_oauth_client_owner() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+ IF NEW.oauth_client_id IS NOT NULL AND NOT EXISTS (SELECT FROM platform_plugin_oauth_clients c
+   WHERE c.id=NEW.oauth_client_id AND c.workspace_id IS NOT DISTINCT FROM NEW.workspace_id AND c.issuer=NEW.oauth_issuer) THEN
+   RAISE EXCEPTION 'OAuth application owner or issuer mismatch' USING ERRCODE='23514';
+ END IF;
+ RETURN NEW;
+END $$;
+-- +goose StatementEnd
+
+
+--
+-- Name: platform_check_plugin_owner(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION platform_check_plugin_owner() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE owner_id uuid;
+BEGIN
+ IF NEW.plugin_id IS NULL THEN RETURN NEW; END IF;
+ SELECT workspace_id INTO STRICT owner_id FROM platform_plugins WHERE id=NEW.plugin_id;
+ IF TG_TABLE_NAME='platform_agent_template_version_resources' THEN
+  IF owner_id IS NOT DISTINCT FROM NEW.source_workspace_id THEN RETURN NEW; END IF;
+ ELSIF owner_id IS NOT DISTINCT FROM NEW.workspace_id OR
+       (owner_id IS NULL AND TG_TABLE_NAME<>'platform_plugin_versions') THEN
+  RETURN NEW;
+ END IF;
+ RAISE EXCEPTION 'plugin scope mismatch' USING ERRCODE='23514';
+END $$;
+-- +goose StatementEnd
+
+
+--
+-- Name: platform_check_skill_owner(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION platform_check_skill_owner() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE owner_id uuid;
+BEGIN
+ IF NEW.skill_id IS NULL THEN RETURN NEW; END IF;
+ SELECT workspace_id INTO STRICT owner_id FROM platform_skills WHERE id=NEW.skill_id;
+ IF TG_TABLE_NAME='platform_agent_template_version_resources' THEN
+  IF owner_id IS NOT DISTINCT FROM NEW.source_workspace_id THEN RETURN NEW; END IF;
+ ELSIF owner_id IS NOT DISTINCT FROM NEW.workspace_id OR
+       (owner_id IS NULL AND TG_TABLE_NAME<>'platform_skill_versions') THEN
+  RETURN NEW;
+ END IF;
+ RAISE EXCEPTION 'skill scope mismatch' USING ERRCODE='23514';
+END $$;
+-- +goose StatementEnd
+
+
+--
+-- Name: platform_is_workspace_mcp(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION platform_is_workspace_mcp(actor uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+ SELECT EXISTS(SELECT FROM platform_accounts WHERE id=actor AND mcp_workspace_id IS NOT NULL)
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: platform_lock_employee_harness(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION platform_lock_employee_harness() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+ IF NEW.harness IS DISTINCT FROM OLD.harness AND NOT (
+  OLD.follows_default_model AND NOT NEW.follows_default_model
+  AND EXISTS (SELECT FROM platform_workspaces WHERE id=OLD.workspace_id AND assistant_agent_id=OLD.id)
+  AND NEW.harness='codex' AND EXISTS (
+   SELECT FROM platform_model_profiles WHERE workspace_id=OLD.workspace_id
+    AND id=NEW.model_profile_id AND protocol='codex_local' AND enabled AND validated
+  )
+ ) THEN
+  RAISE EXCEPTION 'employee harness is immutable' USING ERRCODE='23514';
+ END IF;
+ RETURN NEW;
+END
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: platform_mcp_check_membership(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION platform_mcp_check_membership() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE owner_workspace uuid;
+BEGIN
+  SELECT mcp_workspace_id INTO owner_workspace FROM platform_accounts WHERE id=NEW.user_id;
+  IF owner_workspace IS NOT NULL AND (owner_workspace<>NEW.workspace_id OR NEW.role<>'admin' OR NEW.status<>'active') THEN
+    RAISE EXCEPTION 'invalid workspace service identity membership';
+  END IF;
+  RETURN NEW;
+END $$;
+-- +goose StatementEnd
+
+
+--
+-- Name: platform_mcp_check_session(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION platform_mcp_check_session() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  IF EXISTS(SELECT FROM platform_accounts WHERE id=NEW.account_id AND mcp_workspace_id IS NOT NULL) THEN
+    RAISE EXCEPTION 'workspace service identities cannot hold browser sessions';
+  END IF;
+  RETURN NEW;
+END $$;
+-- +goose StatementEnd
+
+
+--
+-- Name: platform_plugin_connection_owner(uuid, uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION platform_plugin_connection_owner(w uuid, a uuid, p uuid) RETURNS uuid
+    LANGUAGE sql STABLE
+    AS $$SELECT a FROM platform_agent_plugin_connection_settings WHERE workspace_id=w AND agent_id=a AND plugin_id=p AND source='agent'$$;
+
+
+--
+-- Name: platform_queue_new_assistant(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION platform_queue_new_assistant() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    INSERT INTO platform_assistant_provisioning(workspace_id) VALUES(NEW.id);
+    RETURN NEW;
+END;
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: platform_resource_owner_immutable(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION platform_resource_owner_immutable() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+ IF NEW.workspace_id IS DISTINCT FROM OLD.workspace_id THEN
+  RAISE EXCEPTION 'resource owner is immutable' USING ERRCODE='23514';
+ END IF;
+ RETURN NEW;
+END $$;
+-- +goose StatementEnd
+
+
+--
+-- Name: platform_web_group_agent_allowed(uuid, uuid, uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION platform_web_group_agent_allowed(workspace uuid, group_id uuid, agent uuid, actor uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $_$
+ SELECT platform_web_group_member_allowed($1,$2,$4) AND EXISTS(
+ SELECT 1 FROM platform_web_group_agents ga JOIN platform_agents a ON a.id=ga.agent_id AND a.workspace_id=ga.workspace_id
+ CROSS JOIN LATERAL (SELECT platform_agent_usage_projection(a.usage_config,'web',NULL,0)->'access' AS access) p
+ WHERE ga.group_id=$2 AND ga.workspace_id=$1 AND ga.agent_id=$3 AND ga.status='active' AND a.enabled
+ AND NOT (p.access->'deny_ids' ? $4::text) AND ((p.access->>'group_members_enabled')::boolean OR p.access->>'mode'='all' OR p.access->'allow_ids' ? $4::text)
+ AND NOT (p.access->'deny_chat_ids' ? $2::text) AND (jsonb_array_length(p.access->'allow_chat_ids')=0 OR p.access->'allow_chat_ids' ? $2::text));
+$_$;
+-- +goose StatementEnd
+
+
+--
+-- Name: platform_web_group_member_allowed(uuid, uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION platform_web_group_member_allowed(workspace uuid, group_id uuid, actor uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $_$
+ SELECT EXISTS(SELECT 1 FROM platform_web_groups g JOIN platform_web_group_members gm ON gm.group_id=g.id AND gm.workspace_id=g.workspace_id JOIN platform_members m ON m.workspace_id=g.workspace_id AND m.user_id=gm.user_id WHERE g.id=$2 AND g.workspace_id=$1 AND g.status='active' AND gm.user_id=$3 AND gm.status='active' AND m.status='active');
+$_$;
+-- +goose StatementEnd
+
+
+--
+-- Name: platform_channel_bindings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_channel_bindings (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    agent_id uuid NOT NULL,
+    provider text NOT NULL,
+    identity_epoch bigint DEFAULT 1 NOT NULL,
+    connection_generation bigint NOT NULL,
+    rules_version bigint NOT NULL,
+    config_revision bigint NOT NULL,
+    enabled boolean DEFAULT false NOT NULL,
+    app_id text NOT NULL,
+    external_tenant_id text DEFAULT ''::text NOT NULL,
+    bot_open_id text DEFAULT ''::text NOT NULL,
+    credential_ciphertext bytea NOT NULL,
+    trigger jsonb NOT NULL,
+    history jsonb NOT NULL,
+    access jsonb NOT NULL,
+    applied_generation bigint DEFAULT 0 NOT NULL,
+    applied_rules_version bigint DEFAULT 0 NOT NULL,
+    applied_revision bigint DEFAULT 0 NOT NULL,
+    applied_status text DEFAULT 'pending'::text NOT NULL,
+    applied_error text DEFAULT ''::text NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    identity_verified_generation bigint DEFAULT 0 NOT NULL,
+    CONSTRAINT platform_channel_bindings_config_revision_check CHECK ((config_revision > 0)),
+    CONSTRAINT platform_channel_bindings_connection_generation_check CHECK ((connection_generation > 0)),
+    CONSTRAINT platform_channel_bindings_identity_epoch_check CHECK ((identity_epoch > 0)),
+    CONSTRAINT platform_channel_bindings_provider_check CHECK ((provider = ANY (ARRAY['feishu'::text, 'dingtalk'::text, 'wecom'::text]))),
+    CONSTRAINT platform_channel_bindings_rules_version_check CHECK ((rules_version > 0))
+);
+
+
+--
+-- Name: platform_wecom_carry_contacts(platform_channel_bindings, bigint, bigint); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION platform_wecom_carry_contacts(b platform_channel_bindings, previous_generation bigint, confirmed_generation bigint) RETURNS void
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+ -- During upgrade there may be independent proofs from several generations.
+ -- Import only unambiguous pairs. On a normal rotation the last confirmed
+ -- generation already contains the reconciled set.
+ WITH pairs AS (
+   SELECT DISTINCT ON (search_user_id,callback_user_id) m.* FROM platform_wecom_identity_mappings m
+   WHERE m.binding_id=b.id AND m.identity_epoch=b.identity_epoch AND m.connection_generation<confirmed_generation
+     AND (previous_generation IS NULL OR m.connection_generation=previous_generation)
+   ORDER BY search_user_id,callback_user_id,connection_generation DESC
+ ), candidates AS (
+   SELECT p.*,count(*) OVER (PARTITION BY search_user_id) AS callbacks,
+          count(*) OVER (PARTITION BY callback_user_id) AS people FROM pairs p
+ )
+ INSERT INTO platform_wecom_identity_mappings(binding_id,identity_epoch,connection_generation,search_user_id,callback_user_id,verification_id,verified_at)
+ SELECT binding_id,identity_epoch,confirmed_generation,search_user_id,callback_user_id,verification_id,verified_at FROM candidates
+ WHERE callbacks=1 AND people=1 ON CONFLICT DO NOTHING;
+
+ INSERT INTO platform_wecom_contacts(binding_id,identity_epoch,connection_generation,search_user_id,display_name,department_paths,expires_at)
+ SELECT DISTINCT ON (c.search_user_id) b.id,b.identity_epoch,confirmed_generation,c.search_user_id,c.display_name,c.department_paths,c.expires_at
+ FROM platform_wecom_identity_mappings dest
+ JOIN platform_wecom_identity_mappings src USING(binding_id,identity_epoch,search_user_id,callback_user_id)
+ JOIN platform_wecom_contacts c USING(binding_id,identity_epoch,search_user_id)
+ WHERE dest.binding_id=b.id AND dest.identity_epoch=b.identity_epoch AND dest.connection_generation=confirmed_generation
+   AND src.connection_generation=c.connection_generation AND src.connection_generation<confirmed_generation
+   AND (previous_generation IS NULL OR src.connection_generation=previous_generation)
+ ORDER BY c.search_user_id,c.connection_generation DESC
+ ON CONFLICT DO NOTHING;
+
+ -- Refresh only saved recipients backed by the same proven pair in both
+ -- generations. Requests that were already issued retain their dispatch fences.
+ UPDATE platform_agent_human_recipients h SET recipients=renewed.items,version=h.version+1
+ FROM (
+   SELECT h0.version,jsonb_agg(CASE WHEN dest.search_user_id IS NULL THEN r.item
+     ELSE jsonb_set(r.item,'{ref,connection_generation}',to_jsonb(confirmed_generation)) END ORDER BY r.ord) AS items
+   FROM platform_agent_human_recipients h0
+   CROSS JOIN LATERAL jsonb_array_elements(h0.recipients) WITH ORDINALITY r(item,ord)
+   LEFT JOIN platform_wecom_identity_mappings src ON src.binding_id=b.id AND src.identity_epoch=b.identity_epoch
+     AND src.callback_user_id=r.item->'ref'->>'external_id'
+     AND src.connection_generation::text=r.item->'ref'->>'connection_generation' AND src.connection_generation<confirmed_generation
+     AND r.item->'ref' @> jsonb_build_object('provider','wecom','kind','user','identity_namespace','user_id',
+       'binding_id',b.id,'identity_epoch',b.identity_epoch,'tenant_id',b.app_id,'workspace_id',b.workspace_id,'agent_id',b.agent_id)
+   LEFT JOIN platform_wecom_identity_mappings dest ON dest.binding_id=src.binding_id AND dest.identity_epoch=src.identity_epoch
+     AND dest.connection_generation=confirmed_generation AND dest.callback_user_id=src.callback_user_id AND dest.search_user_id=src.search_user_id
+   WHERE h0.agent_id=b.agent_id GROUP BY h0.version HAVING count(dest.search_user_id)>0
+ ) renewed WHERE h.agent_id=b.agent_id AND h.version=renewed.version;
+END;
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: platform_wecom_on_identity_confirmed(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+-- +goose StatementBegin
+CREATE FUNCTION platform_wecom_on_identity_confirmed() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+ PERFORM platform_wecom_carry_contacts(NEW,OLD.identity_verified_generation,NEW.connection_generation);
+ RETURN NEW;
+END;
+$$;
+-- +goose StatementEnd
+
+
+--
+-- Name: manager_artifact_offers; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_artifact_offers (
+    chat_turn_id uuid NOT NULL,
+    input_id uuid NOT NULL,
+    artifact_id uuid NOT NULL
+);
+
+
+--
+-- Name: manager_artifact_selections; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_artifact_selections (
+    chat_turn_id uuid NOT NULL,
+    artifact_id uuid NOT NULL,
+    inbox_id uuid NOT NULL,
+    report_id uuid,
+    "position" bigint NOT NULL
+);
+
+
+--
+-- Name: manager_artifact_selections_position_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+ALTER TABLE manager_artifact_selections ALTER COLUMN "position" ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME manager_artifact_selections_position_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+--
+-- Name: manager_capability_calls; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_capability_calls (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    session_id uuid NOT NULL,
+    turn_id uuid NOT NULL,
+    native_tool_call_id text NOT NULL,
+    plugin_id uuid NOT NULL,
+    plugin_version_id uuid,
+    account_id uuid,
+    account_version bigint,
+    tool_name text NOT NULL,
+    schema_digest text,
+    status text NOT NULL,
+    error_code text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    finished_at timestamp with time zone,
+    connection_source text,
+    agent_id uuid,
+    actor_ref text,
+    CONSTRAINT manager_capability_calls_check CHECK (((status = 'authorized'::text) = (finished_at IS NULL))),
+    CONSTRAINT manager_capability_calls_native_tool_call_id_check CHECK (((length(native_tool_call_id) >= 1) AND (length(native_tool_call_id) <= 256))),
+    CONSTRAINT manager_capability_calls_status_check CHECK ((status = ANY (ARRAY['denied'::text, 'authorized'::text, 'succeeded'::text, 'failed'::text, 'unknown'::text]))),
+    CONSTRAINT manager_capability_calls_tool_name_check CHECK (((length(tool_name) >= 1) AND (length(tool_name) <= 200)))
+);
+
+
+--
+-- Name: manager_channel_deliveries; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_channel_deliveries (
+    id uuid NOT NULL,
+    inbox_id uuid NOT NULL,
+    binding_id uuid NOT NULL,
+    connection_generation bigint NOT NULL,
+    kind text NOT NULL,
+    text text NOT NULL,
+    status text DEFAULT 'pending'::text NOT NULL,
+    lease_token uuid,
+    lease_until timestamp with time zone,
+    attempts integer DEFAULT 0 NOT NULL,
+    provider_message_id text,
+    error_code text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    provider text DEFAULT 'feishu'::text NOT NULL,
+    provider_request_id text,
+    attempt_target_digest text,
+    authorized_at timestamp with time zone,
+    accepted_at timestamp with time zone,
+    confirmed_at timestamp with time zone,
+    next_query_at timestamp with time zone,
+    query_attempts integer DEFAULT 0 NOT NULL,
+    query_token uuid,
+    query_until timestamp with time zone,
+    content_format text DEFAULT 'text'::text NOT NULL,
+    human_request_ids uuid[] DEFAULT '{}'::uuid[] NOT NULL,
+    artifact_id uuid,
+    CONSTRAINT manager_channel_deliveries_provider_check CHECK ((provider = ANY (ARRAY['feishu'::text, 'dingtalk'::text, 'wecom'::text]))),
+    CONSTRAINT manager_channel_deliveries_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'leased'::text, 'sending'::text, 'accepted'::text, 'sent'::text, 'failed'::text, 'unknown'::text, 'cancelled'::text]))),
+    CONSTRAINT manager_channel_delivery_format_check CHECK ((((content_format = ANY (ARRAY['text'::text, 'markdown'::text])) AND (artifact_id IS NULL)) OR ((content_format = ANY (ARRAY['image'::text, 'file'::text])) AND (artifact_id IS NOT NULL)))),
+    CONSTRAINT manager_channel_human_reply_scope CHECK (((kind = 'human_confirmation'::text) OR (cardinality(human_request_ids) = 0)))
+);
+
+
+--
+-- Name: manager_channel_delivery_receipts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_channel_delivery_receipts (
+    id bigint NOT NULL,
+    delivery_id uuid NOT NULL,
+    attempt_token uuid NOT NULL,
+    target_digest text NOT NULL,
+    receipt_digest text NOT NULL,
+    receipt jsonb NOT NULL,
+    authorization_current boolean NOT NULL,
+    observed_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: manager_channel_delivery_receipts_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+ALTER TABLE manager_channel_delivery_receipts ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME manager_channel_delivery_receipts_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+--
+-- Name: manager_channel_group_events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_channel_group_events (
+    id uuid NOT NULL,
+    binding_id uuid NOT NULL,
+    identity_epoch bigint NOT NULL,
+    external_tenant_id text NOT NULL,
+    provider_event_id text NOT NULL,
+    fingerprint text NOT NULL
+);
+
+
+--
+-- Name: manager_channel_group_members; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_channel_group_members (
+    binding_id uuid NOT NULL,
+    identity_epoch bigint NOT NULL,
+    external_tenant_id text NOT NULL,
+    external_chat_id text NOT NULL,
+    member_id text NOT NULL,
+    present boolean NOT NULL,
+    watermark_ms bigint NOT NULL,
+    CONSTRAINT manager_channel_group_members_watermark_ms_check CHECK ((watermark_ms > 0))
+);
+
+
+--
+-- Name: manager_channel_groups; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_channel_groups (
+    id uuid NOT NULL,
+    binding_id uuid NOT NULL,
+    identity_epoch bigint NOT NULL,
+    external_tenant_id text NOT NULL,
+    external_chat_id text NOT NULL,
+    state text NOT NULL,
+    watermark_ms bigint NOT NULL,
+    version bigint DEFAULT 1 NOT NULL,
+    connection_generation bigint NOT NULL,
+    config_revision bigint NOT NULL,
+    retry_at timestamp with time zone DEFAULT now() NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
+    last_error_code text DEFAULT ''::text NOT NULL,
+    lease_token uuid,
+    lease_until timestamp with time zone,
+    CONSTRAINT manager_channel_groups_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'present'::text, 'absent'::text, 'disbanded'::text]))),
+    CONSTRAINT manager_channel_groups_watermark_ms_check CHECK ((watermark_ms > 0))
+);
+
+
+--
+-- Name: manager_channel_history_boundaries; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_channel_history_boundaries (
+    conversation_id uuid NOT NULL,
+    trigger_message_id text NOT NULL,
+    trigger_created_at_ms bigint NOT NULL,
+    input_seq bigint NOT NULL,
+    inbox_id uuid,
+    notification_id uuid,
+    CONSTRAINT manager_history_boundary_source CHECK (((((inbox_id IS NOT NULL))::integer + ((notification_id IS NOT NULL))::integer) = 1))
+);
+
+
+--
+-- Name: manager_channel_history_jobs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_channel_history_jobs (
+    id uuid NOT NULL,
+    inbox_id uuid NOT NULL,
+    requested_limit integer NOT NULL,
+    previous_trigger_message_id text DEFAULT ''::text NOT NULL,
+    previous_trigger_created_at_ms bigint DEFAULT 0 NOT NULL,
+    status text DEFAULT 'pending'::text NOT NULL,
+    lease_token uuid,
+    lease_until timestamp with time zone,
+    deadline timestamp with time zone DEFAULT (now() + '00:00:45'::interval) NOT NULL,
+    snapshot jsonb,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT manager_channel_history_jobs_requested_limit_check CHECK (((requested_limit >= 1) AND (requested_limit <= 100))),
+    CONSTRAINT manager_channel_history_jobs_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'leased'::text, 'completed'::text])))
+);
+
+
+--
+-- Name: manager_channel_inbox; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_channel_inbox (
+    id uuid NOT NULL,
+    binding_id uuid NOT NULL,
+    connection_generation bigint NOT NULL,
+    identity_epoch bigint DEFAULT 1 NOT NULL,
+    config_revision bigint NOT NULL,
+    rules_version bigint NOT NULL,
+    provider_event_id text NOT NULL,
+    provider_message_id text NOT NULL,
+    fingerprint text NOT NULL,
+    principal_id uuid,
+    conversation_id uuid,
+    external_tenant_id text NOT NULL,
+    external_chat_id text NOT NULL,
+    chat_type text NOT NULL,
+    sender_id text NOT NULL,
+    text text NOT NULL,
+    message_type text NOT NULL,
+    thread_id text DEFAULT ''::text NOT NULL,
+    trigger_created_at_ms bigint DEFAULT 0 NOT NULL,
+    bot_mentioned boolean DEFAULT false NOT NULL,
+    status text DEFAULT 'pending'::text NOT NULL,
+    input_id uuid,
+    lease_token uuid,
+    lease_until timestamp with time zone,
+    error_code text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    message_metadata jsonb DEFAULT '{}'::jsonb NOT NULL,
+    provider_directed boolean DEFAULT false NOT NULL,
+    reaction_ready_at timestamp with time zone,
+    reaction_claim_token uuid,
+    process_attempts integer DEFAULT 0 NOT NULL,
+    CONSTRAINT manager_channel_inbox_chat_type_check CHECK ((chat_type = ANY (ARRAY['direct'::text, 'group'::text]))),
+    CONSTRAINT manager_channel_inbox_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'processing'::text, 'history'::text, 'accepted'::text, 'rejected'::text, 'ignored'::text]))),
+    CONSTRAINT manager_channel_metadata_object CHECK ((jsonb_typeof(message_metadata) = 'object'::text))
+);
+
+
+--
+-- Name: manager_channel_media; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_channel_media (
+    inbox_id uuid NOT NULL,
+    ordinal integer NOT NULL,
+    locator jsonb NOT NULL,
+    name text NOT NULL,
+    path text,
+    error_code text,
+    attempts integer DEFAULT 0 NOT NULL,
+    lease_token uuid,
+    lease_until timestamp with time zone,
+    CONSTRAINT manager_channel_media_ordinal_check CHECK (((ordinal >= 0) AND (ordinal <= 31)))
+);
+
+
+--
+-- Name: manager_channel_principals; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_channel_principals (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    binding_id uuid NOT NULL,
+    identity_epoch bigint DEFAULT 1 NOT NULL,
+    provider text NOT NULL,
+    external_tenant_id text NOT NULL,
+    external_user_id text NOT NULL
+);
+
+
+--
+-- Name: manager_channel_speaker_aliases; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_channel_speaker_aliases (
+    conversation_id uuid NOT NULL,
+    identity_key text NOT NULL,
+    ordinal integer NOT NULL,
+    CONSTRAINT manager_channel_speaker_aliases_ordinal_check CHECK ((ordinal > 0))
+);
+
+
+--
+-- Name: manager_chat_intermediate_replies; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_chat_intermediate_replies (
+    message_id uuid NOT NULL,
+    session_id uuid NOT NULL,
+    event_seq bigint NOT NULL,
+    turn_id uuid NOT NULL,
+    web_group boolean NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: manager_chat_schedule_operations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_chat_schedule_operations (
+    schedule_id uuid NOT NULL,
+    source_session_id uuid NOT NULL,
+    actor_id uuid NOT NULL,
+    request_hash text NOT NULL
+);
+
+
+--
+-- Name: manager_chat_schedule_runs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_chat_schedule_runs (
+    schedule_id uuid NOT NULL,
+    due timestamp with time zone NOT NULL,
+    task_id uuid,
+    status text NOT NULL,
+    reason text DEFAULT ''::text NOT NULL,
+    CONSTRAINT manager_chat_schedule_runs_status_check CHECK ((status = ANY (ARRAY['accepted'::text, 'skipped'::text])))
+);
+
+
+--
+-- Name: manager_chat_schedules; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_chat_schedules (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    source_session_id uuid NOT NULL,
+    source_input_id uuid NOT NULL,
+    actor_id uuid NOT NULL,
+    title text,
+    instruction text NOT NULL,
+    rule jsonb NOT NULL,
+    attachment_ids jsonb DEFAULT '[]'::jsonb NOT NULL,
+    attachment_paths jsonb DEFAULT '[]'::jsonb NOT NULL,
+    status text NOT NULL,
+    version bigint DEFAULT 1 NOT NULL,
+    next_due timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    authorization_input_id uuid,
+    CONSTRAINT manager_chat_schedules_check CHECK (((status = 'active'::text) = (next_due IS NOT NULL))),
+    CONSTRAINT manager_chat_schedules_status_check CHECK ((status = ANY (ARRAY['active'::text, 'paused'::text, 'canceled'::text, 'completed'::text]))),
+    CONSTRAINT manager_chat_schedules_version_check CHECK ((version > 0))
+);
+
+
+--
+-- Name: manager_conversation_sandboxes; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_conversation_sandboxes (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    conversation_id uuid,
+    manager_engine_id uuid NOT NULL,
+    host_id text NOT NULL,
+    state text DEFAULT 'preparing'::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    task_id uuid,
+    session_id uuid,
+    sandbox_mode text DEFAULT 'process'::text NOT NULL,
+    instance_generation bigint DEFAULT 1 NOT NULL,
+    provider_instance_id text,
+    CONSTRAINT manager_conversation_sandboxes_instance_generation_check CHECK ((instance_generation > 0)),
+    CONSTRAINT manager_conversation_sandboxes_sandbox_mode_check CHECK ((sandbox_mode = ANY (ARRAY['process'::text, 'podman'::text]))),
+    CONSTRAINT manager_conversation_sandboxes_state_check CHECK ((state = ANY (ARRAY['preparing'::text, 'ready'::text, 'stopping'::text, 'stopped'::text, 'unknown'::text]))),
+    CONSTRAINT manager_sandbox_owner CHECK ((((conversation_id IS NOT NULL) AND (task_id IS NULL) AND (session_id IS NULL)) OR ((conversation_id IS NULL) AND ((session_id IS NOT NULL) OR (task_id IS NOT NULL)))))
+);
+
+
+--
+-- Name: manager_delegation_attachment_retries; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_delegation_attachment_retries (
+    source_input_id uuid NOT NULL,
+    destination text NOT NULL,
+    required_refs jsonb NOT NULL,
+    CONSTRAINT manager_delegation_attachment_retries_required_refs_check CHECK ((jsonb_typeof(required_refs) = 'array'::text))
+);
+
+
+--
+-- Name: manager_dingtalk_proactive_send_observations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_dingtalk_proactive_send_observations (
+    binding_id uuid NOT NULL,
+    connection_generation bigint NOT NULL,
+    authorized_at timestamp with time zone NOT NULL,
+    attempt_token uuid NOT NULL,
+    permission_missing boolean NOT NULL,
+    CONSTRAINT manager_dingtalk_proactive_send_obs_connection_generation_check CHECK ((connection_generation > 0))
+);
+
+
+--
+-- Name: manager_engines; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_engines (
+    id uuid NOT NULL,
+    host_id text NOT NULL,
+    endpoint text NOT NULL,
+    capacity integer NOT NULL,
+    accepting boolean DEFAULT true NOT NULL,
+    heartbeat_seq bigint DEFAULT 0 NOT NULL,
+    last_seen_at timestamp with time zone DEFAULT now() NOT NULL,
+    sandbox_mode text DEFAULT 'process'::text NOT NULL,
+    CONSTRAINT manager_engines_capacity_check CHECK ((capacity > 0)),
+    CONSTRAINT manager_engines_sandbox_mode_check CHECK ((sandbox_mode = ANY (ARRAY['process'::text, 'podman'::text])))
+);
+
+
+--
+-- Name: manager_group_history_grant_sets; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_group_history_grant_sets (
+    input_id uuid NOT NULL,
+    session_id uuid NOT NULL,
+    engine_id uuid NOT NULL,
+    assignment_id uuid NOT NULL,
+    generation bigint NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: manager_group_history_grants; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_group_history_grants (
+    id uuid NOT NULL,
+    input_id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    agent_id uuid NOT NULL,
+    session_id uuid NOT NULL,
+    grant_kind text DEFAULT 'policy'::text NOT NULL,
+    policy_id uuid,
+    policy_version bigint NOT NULL,
+    edge_ordinal integer NOT NULL,
+    source_ref jsonb NOT NULL,
+    target_ref jsonb NOT NULL,
+    CONSTRAINT manager_group_history_grants_check CHECK ((((grant_kind = 'policy'::text) AND (policy_id IS NOT NULL) AND (policy_version > 0) AND (edge_ordinal >= 0)) OR ((grant_kind = 'self'::text) AND (policy_id IS NULL) AND (policy_version = 0) AND (edge_ordinal = '-1'::integer) AND (source_ref = target_ref)))),
+    CONSTRAINT manager_group_history_grants_grant_kind_check CHECK ((grant_kind = ANY (ARRAY['policy'::text, 'self'::text])))
+);
+
+
+--
+-- Name: manager_group_history_queries; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_group_history_queries (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    agent_id uuid NOT NULL,
+    session_id uuid NOT NULL,
+    input_id uuid NOT NULL,
+    policy_id uuid,
+    policy_version bigint NOT NULL,
+    edge_ordinal integer NOT NULL,
+    source_ref jsonb NOT NULL,
+    target_ref jsonb NOT NULL,
+    start_ms bigint NOT NULL,
+    end_ms bigint NOT NULL,
+    page_limit integer NOT NULL,
+    page_number integer DEFAULT 1 NOT NULL,
+    bytes_before integer DEFAULT 0 NOT NULL,
+    pending_items jsonb DEFAULT '[]'::jsonb NOT NULL,
+    page_bytes integer DEFAULT 0 NOT NULL,
+    provider_cursor text DEFAULT ''::text NOT NULL,
+    parent_id uuid,
+    next_query_id uuid,
+    status text DEFAULT 'pending'::text NOT NULL,
+    error_code text,
+    lease_token uuid,
+    lease_until timestamp with time zone,
+    snapshot jsonb,
+    next_provider_cursor text DEFAULT ''::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    expires_at timestamp with time zone DEFAULT (now() + '00:10:00'::interval) NOT NULL,
+    CONSTRAINT manager_group_history_queries_check CHECK (((start_ms >= 0) AND (end_ms > start_ms) AND (((source_ref ->> 'provider'::text) <> 'wecom'::text) OR ((end_ms - start_ms) <= 604800000)))),
+    CONSTRAINT manager_group_history_queries_page_limit_check CHECK (((page_limit >= 1) AND (page_limit <= 50))),
+    CONSTRAINT manager_group_history_queries_page_number_check CHECK (((page_number >= 1) AND (page_number <= 10))),
+    CONSTRAINT manager_group_history_queries_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'leased'::text, 'completed'::text, 'failed'::text])))
+);
+
+
+--
+-- Name: manager_group_history_reads; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_group_history_reads (
+    query_id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    session_id uuid NOT NULL,
+    input_id uuid NOT NULL,
+    policy_id uuid,
+    policy_version bigint NOT NULL,
+    source_ref jsonb NOT NULL,
+    target_ref jsonb NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: manager_group_sharing_lineage; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_group_sharing_lineage (
+    workspace_id uuid NOT NULL,
+    destination_key text NOT NULL,
+    source_key text NOT NULL,
+    source_ref jsonb NOT NULL,
+    first_read_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: manager_hook_ingress_budgets; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_hook_ingress_budgets (
+    workspace_id uuid NOT NULL,
+    trigger_id uuid NOT NULL,
+    credit_us bigint NOT NULL,
+    refilled_at timestamp with time zone NOT NULL,
+    CONSTRAINT manager_hook_ingress_budgets_credit_us_check CHECK (((credit_us >= 0) AND (credit_us <= 10000000)))
+);
+
+
+--
+-- Name: manager_human_assistant_clarifications; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_human_assistant_clarifications (
+    input_id uuid NOT NULL,
+    request_id uuid NOT NULL,
+    question_version bigint NOT NULL,
+    question_digest text NOT NULL,
+    body text NOT NULL
+);
+
+
+--
+-- Name: manager_human_chat_inputs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_human_chat_inputs (
+    input_id uuid NOT NULL,
+    inbox_id uuid NOT NULL
+);
+
+
+--
+-- Name: manager_human_clarifications; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_human_clarifications (
+    request_id uuid NOT NULL,
+    question_version bigint NOT NULL,
+    body_digest text NOT NULL,
+    body text NOT NULL,
+    source_input_id uuid,
+    source_inbox_id uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT manager_human_clarifications_body_check CHECK (((char_length(body) >= 1) AND (char_length(body) <= 4000))),
+    CONSTRAINT manager_human_clarifications_body_digest_check CHECK ((length(body_digest) = 64)),
+    CONSTRAINT manager_human_clarifications_check CHECK (((source_input_id IS NULL) OR (source_inbox_id IS NULL))),
+    CONSTRAINT manager_human_clarifications_question_version_check CHECK ((question_version > 0))
+);
+
+
+--
+-- Name: manager_human_dm_context; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_human_dm_context (
+    source_id uuid NOT NULL,
+    conversation_id uuid NOT NULL,
+    principal_id uuid NOT NULL,
+    connection_generation bigint NOT NULL,
+    admission_epoch bigint NOT NULL,
+    text text NOT NULL,
+    is_system boolean NOT NULL,
+    created_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
+    input_id uuid
+);
+
+
+--
+-- Name: manager_human_notices; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_human_notices (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    request_id uuid NOT NULL,
+    request_version bigint NOT NULL,
+    recipient jsonb NOT NULL,
+    workspace_id uuid NOT NULL,
+    agent_id uuid NOT NULL,
+    binding_id uuid NOT NULL,
+    provider text NOT NULL,
+    tenant_id text NOT NULL,
+    connection_generation bigint NOT NULL,
+    config_revision bigint NOT NULL,
+    identity_epoch bigint NOT NULL,
+    status text DEFAULT 'pending'::text NOT NULL,
+    lease_token uuid,
+    lease_until timestamp with time zone,
+    attempt_id uuid,
+    attempt_target_digest text,
+    authorized_at timestamp with time zone,
+    query_token uuid,
+    query_until timestamp with time zone,
+    query_attempts integer DEFAULT 0 NOT NULL,
+    next_query_at timestamp with time zone,
+    provider_request_id text,
+    provider_message_id text,
+    provider_chat_id text,
+    text text,
+    evidence_type text,
+    evidence_id text,
+    error_code text,
+    receipt jsonb,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    sent_at timestamp with time zone,
+    card_refresh_token uuid,
+    card_refresh_until timestamp with time zone,
+    card_refresh_attempts integer DEFAULT 0 NOT NULL,
+    card_refresh_result text,
+    CONSTRAINT manager_human_notices_card_refresh_attempts_check CHECK (((card_refresh_attempts >= 0) AND (card_refresh_attempts <= 3))),
+    CONSTRAINT manager_human_notices_card_refresh_result_check CHECK ((card_refresh_result = ANY (ARRAY['updated'::text, 'failed'::text, 'unknown'::text]))),
+    CONSTRAINT manager_human_notices_provider_check CHECK ((provider = ANY (ARRAY['feishu'::text, 'dingtalk'::text, 'wecom'::text]))),
+    CONSTRAINT manager_human_notices_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'leased'::text, 'sending'::text, 'accepted'::text, 'sent'::text, 'failed'::text, 'unknown'::text, 'cancelled'::text])))
+);
+
+
+--
+-- Name: manager_human_numbered_answers; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_human_numbered_answers (
+    request_id uuid NOT NULL,
+    question_version bigint NOT NULL,
+    ordinal integer NOT NULL,
+    body text NOT NULL,
+    source_input_id uuid,
+    source_inbox_id uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT manager_human_numbered_answers_body_check CHECK (((char_length(body) >= 1) AND (char_length(body) <= 1000))),
+    CONSTRAINT manager_human_numbered_answers_check CHECK ((num_nonnulls(source_input_id, source_inbox_id) <= 1)),
+    CONSTRAINT manager_human_numbered_answers_ordinal_check CHECK (((ordinal >= 1) AND (ordinal <= 10)))
+);
+
+
+--
+-- Name: manager_human_recovery_audit; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_human_recovery_audit (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    request_id uuid NOT NULL,
+    actor_id uuid NOT NULL,
+    action text NOT NULL,
+    reason text NOT NULL,
+    previous_version bigint NOT NULL,
+    next_version bigint NOT NULL,
+    previous_recipient jsonb NOT NULL,
+    next_recipient jsonb NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT manager_human_recovery_audit_action_check CHECK ((action = ANY (ARRAY['retry'::text, 'reassign'::text]))),
+    CONSTRAINT manager_human_recovery_audit_check CHECK ((next_version = (previous_version + 1))),
+    CONSTRAINT manager_human_recovery_audit_reason_check CHECK (((char_length(reason) >= 1) AND (char_length(reason) <= 1000)))
+);
+
+
+--
+-- Name: manager_human_rejection_notices; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_human_rejection_notices (
+    request_id uuid NOT NULL,
+    request_version bigint NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    outcome text,
+    CONSTRAINT manager_human_rejection_notices_outcome_check CHECK ((outcome = ANY (ARRAY['web_published'::text, 'channel_queued'::text, 'suppressed'::text]))),
+    CONSTRAINT manager_human_rejection_notices_request_version_check CHECK ((request_version > 0))
+);
+
+
+--
+-- Name: manager_human_response_operations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_human_response_operations (
+    input_id uuid NOT NULL,
+    operation_id text NOT NULL,
+    request_id uuid NOT NULL,
+    proposal_digest bytea NOT NULL,
+    receipt jsonb NOT NULL,
+    CONSTRAINT manager_human_response_operations_operation_id_check CHECK ((operation_id ~ '^[A-Za-z0-9_-]{1,64}$'::text)),
+    CONSTRAINT manager_human_response_operations_proposal_digest_check CHECK ((octet_length(proposal_digest) = 32)),
+    CONSTRAINT manager_human_response_operations_receipt_check CHECK ((jsonb_typeof(receipt) = 'object'::text))
+);
+
+
+--
+-- Name: manager_input_dedup; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_input_dedup (
+    workspace_id uuid NOT NULL,
+    actor_id uuid NOT NULL,
+    operation_kind text NOT NULL,
+    target text NOT NULL,
+    request_key text NOT NULL,
+    fingerprint text NOT NULL,
+    session_id uuid NOT NULL,
+    input_id uuid NOT NULL,
+    CONSTRAINT manager_input_dedup_request_key_check CHECK (((length(request_key) >= 1) AND (length(request_key) <= 128)))
+);
+
+
+--
+-- Name: manager_inputs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_inputs (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    session_id uuid NOT NULL,
+    submitted_by uuid,
+    admission_epoch bigint NOT NULL,
+    seq bigint NOT NULL,
+    text text NOT NULL,
+    status text DEFAULT 'queued'::text NOT NULL,
+    turn_id uuid,
+    cancel_reason text,
+    rejection_reason text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    started_at timestamp with time zone,
+    finished_at timestamp with time zone,
+    channel_principal_id uuid,
+    channel_generation bigint,
+    context_state text,
+    context_committed_at timestamp with time zone,
+    channel_history_count integer DEFAULT 0 NOT NULL,
+    delivery_mode text DEFAULT 'steer'::text NOT NULL,
+    source_kind text DEFAULT 'user'::text NOT NULL,
+    report_id uuid,
+    report_enabled boolean DEFAULT true NOT NULL,
+    trigger_agent_loop boolean DEFAULT true NOT NULL,
+    batch_input_id uuid,
+    web_group_member_epoch bigint,
+    web_group_reply_done boolean DEFAULT false NOT NULL,
+    trigger_event_id uuid,
+    notification_id uuid,
+    confirmation_request_id uuid,
+    confirmed boolean,
+    human_request_id uuid,
+    work_assignment_id uuid,
+    work_submission_id uuid,
+    attachments jsonb DEFAULT '[]'::jsonb NOT NULL,
+    delegated_from_input_id uuid,
+    video_generation_id uuid,
+    focus_task_id uuid,
+    focus_artifact_id uuid,
+    workspace_mcp_version bigint,
+    card_handoff_id uuid,
+    retired_legacy_work boolean DEFAULT false NOT NULL,
+    card_control_supplement boolean DEFAULT false NOT NULL,
+    process_completion_id uuid,
+    chat_admission_snapshot jsonb,
+    chat_admission_key text,
+    chat_lifecycle_epoch bigint,
+    CONSTRAINT manager_card_control_supplement CHECK (((NOT card_control_supplement) OR ((source_kind = 'system'::text) AND (focus_task_id IS NOT NULL) AND trigger_agent_loop AND (delivery_mode = 'queue'::text)))),
+    CONSTRAINT manager_card_handoff_input CHECK (((card_handoff_id IS NULL) OR ((source_kind = ANY (ARRAY['system'::text, 'human_confirmation'::text])) AND trigger_agent_loop AND (delivery_mode = 'queue'::text)))),
+    CONSTRAINT manager_human_resume_input CHECK (((human_request_id IS NULL) OR ((source_kind = 'human_confirmation'::text) AND trigger_agent_loop AND (delivery_mode = 'queue'::text) AND (confirmation_request_id IS NULL)))),
+    CONSTRAINT manager_input_actor CHECK ((((num_nonnulls(submitted_by, channel_principal_id, trigger_event_id, notification_id, work_assignment_id, card_handoff_id) + (retired_legacy_work)::integer) = 1) AND ((channel_principal_id IS NULL) = (channel_generation IS NULL)))),
+    CONSTRAINT manager_inputs_attachments_check CHECK ((jsonb_typeof(attachments) = 'array'::text)),
+    CONSTRAINT manager_inputs_channel_history_count_check CHECK (((channel_history_count >= 0) AND (channel_history_count <= 100))),
+    CONSTRAINT manager_inputs_chat_admission_pair CHECK ((((chat_admission_snapshot IS NULL) AND (chat_admission_key IS NULL) AND (chat_lifecycle_epoch IS NULL)) OR ((chat_admission_snapshot IS NOT NULL) AND (jsonb_typeof(chat_admission_snapshot) = 'object'::text) AND (chat_admission_key IS NOT NULL) AND (chat_admission_key ~ '^[a-f0-9]{64}$'::text) AND (chat_lifecycle_epoch IS NOT NULL) AND (chat_lifecycle_epoch > 0) AND (source_kind = 'user'::text) AND trigger_agent_loop AND (human_request_id IS NULL) AND (confirmation_request_id IS NULL) AND (work_submission_id IS NULL) AND (focus_task_id IS NULL) AND (trigger_event_id IS NULL)))),
+    CONSTRAINT manager_inputs_check CHECK (((confirmation_request_id IS NULL) = (confirmed IS NULL))),
+    CONSTRAINT manager_inputs_check1 CHECK (((confirmation_request_id IS NULL) OR ((source_kind = 'user'::text) AND trigger_agent_loop))),
+    CONSTRAINT manager_inputs_check2 CHECK (((video_generation_id IS NULL) OR ((source_kind = 'system'::text) AND (delivery_mode = 'queue'::text) AND trigger_agent_loop))),
+    CONSTRAINT manager_inputs_check3 CHECK (((process_completion_id IS NULL) OR ((source_kind = 'system'::text) AND (delivery_mode = 'queue'::text) AND trigger_agent_loop))),
+    CONSTRAINT manager_inputs_context_state_check CHECK ((context_state = ANY (ARRAY['pending'::text, 'committed'::text, 'absent'::text, 'unknown'::text]))),
+    CONSTRAINT manager_inputs_delivery_mode_check CHECK ((delivery_mode = ANY (ARRAY['steer'::text, 'queue'::text]))),
+    CONSTRAINT manager_inputs_seq_check CHECK ((seq > 0)),
+    CONSTRAINT manager_inputs_source_kind_check CHECK ((source_kind = ANY (ARRAY['user'::text, 'task_report'::text, 'task_result'::text, 'system'::text, 'human_confirmation'::text, 'work_item_assignment'::text, 'work_item_result'::text, 'work_item_amendment'::text]))),
+    CONSTRAINT manager_inputs_status_check CHECK ((status = ANY (ARRAY['queued'::text, 'started'::text, 'processed'::text, 'canceled'::text, 'rejected'::text]))),
+    CONSTRAINT manager_inputs_text_check CHECK (((length(text) <= 65536) AND ((length(text) >= 1) OR (jsonb_array_length(attachments) > 0)))),
+    CONSTRAINT manager_inputs_workspace_mcp_actor CHECK (((workspace_mcp_version IS NULL) OR ((workspace_mcp_version > 0) AND (submitted_by IS NOT NULL)))),
+    CONSTRAINT manager_notification_context_only CHECK (((notification_id IS NULL) OR ((NOT trigger_agent_loop) AND (report_id IS NULL) AND (delivery_mode = 'queue'::text)))),
+    CONSTRAINT manager_report_source CHECK (((source_kind = 'task_report'::text) = (report_id IS NOT NULL))),
+    CONSTRAINT manager_retired_legacy_work_input CHECK (((NOT retired_legacy_work) OR ((source_kind = 'system'::text) AND (NOT trigger_agent_loop) AND (NOT report_enabled) AND (work_assignment_id IS NULL) AND (work_submission_id IS NULL) AND (status = ANY (ARRAY['processed'::text, 'rejected'::text, 'canceled'::text]))))),
+    CONSTRAINT manager_task_result_server_source CHECK (((source_kind <> 'task_result'::text) OR ((notification_id IS NOT NULL) AND (NOT trigger_agent_loop)))),
+    CONSTRAINT manager_work_input_kind CHECK ((((work_assignment_id IS NULL) OR (source_kind = ANY (ARRAY['work_item_assignment'::text, 'work_item_amendment'::text, 'human_confirmation'::text]))) AND ((source_kind <> ALL (ARRAY['work_item_assignment'::text, 'work_item_amendment'::text])) OR (work_assignment_id IS NOT NULL)) AND ((work_submission_id IS NOT NULL) = (source_kind = 'work_item_result'::text)) AND ((source_kind <> ALL (ARRAY['work_item_assignment'::text, 'work_item_amendment'::text, 'work_item_result'::text])) OR (trigger_agent_loop AND (delivery_mode = 'queue'::text)))))
+);
+
+
+--
+-- Name: manager_process_completions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_process_completions (
+    workspace_id uuid NOT NULL,
+    session_id uuid NOT NULL,
+    process_id uuid NOT NULL,
+    origin_turn_id uuid NOT NULL,
+    reply_origin_input_id uuid,
+    outcome text,
+    exit_code smallint,
+    next_attempt_at timestamp with time zone,
+    CONSTRAINT manager_process_completions_exit_code_check CHECK (((exit_code >= 0) AND (exit_code <= 255))),
+    CONSTRAINT manager_process_completions_outcome_check CHECK ((outcome = ANY (ARRAY['succeeded'::text, 'failed'::text, 'cancelled'::text, 'timed_out'::text, 'unknown'::text]))),
+    CONSTRAINT manager_process_receipt_payload CHECK ((((next_attempt_at IS NULL) OR (outcome IS NOT NULL)) AND ((exit_code IS NULL) OR ((outcome IS NOT NULL) AND (outcome <> 'unknown'::text))) AND ((outcome IS DISTINCT FROM 'succeeded'::text) OR ((exit_code IS NOT NULL) AND (exit_code = 0))) AND ((outcome IS DISTINCT FROM 'failed'::text) OR (exit_code IS DISTINCT FROM 0))))
+);
+
+
+--
+-- Name: manager_report_artifacts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_report_artifacts (
+    report_id uuid NOT NULL,
+    artifact_id uuid NOT NULL
+);
+
+
+--
+-- Name: manager_session_events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_session_events (
+    workspace_id uuid NOT NULL,
+    session_id uuid NOT NULL,
+    seq bigint NOT NULL,
+    event jsonb NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT manager_session_events_seq_check CHECK ((seq > 0))
+);
+
+
+--
+-- Name: manager_session_plugin_tools; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_session_plugin_tools (
+    session_id uuid NOT NULL,
+    plugin_version_id uuid NOT NULL,
+    tools jsonb NOT NULL,
+    snapshot_id uuid NOT NULL,
+    CONSTRAINT manager_session_plugin_tools_tools_check CHECK ((jsonb_typeof(tools) = 'array'::text))
+);
+
+
+--
+-- Name: manager_task_artifacts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_task_artifacts (
+    id uuid NOT NULL,
+    turn_id uuid NOT NULL,
+    path text NOT NULL,
+    name text NOT NULL,
+    media_type text NOT NULL,
+    version text NOT NULL,
+    size_bytes bigint NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT manager_task_artifacts_size_bytes_check CHECK (((size_bytes >= 0) AND (size_bytes <= 33554432)))
+);
+
+
+--
+-- Name: manager_task_card_artifacts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_task_card_artifacts (
+    artifact_id uuid NOT NULL,
+    task_id uuid NOT NULL,
+    edition integer NOT NULL
+);
+
+
+--
+-- Name: manager_task_card_comments; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_task_card_comments (
+    id uuid NOT NULL,
+    task_id uuid NOT NULL,
+    actor_id uuid NOT NULL,
+    request_key text NOT NULL,
+    body text NOT NULL,
+    queued_input_id uuid,
+    held_for_confirmation boolean NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT manager_task_card_comments_body_check CHECK (((char_length(body) >= 1) AND (char_length(body) <= 16000)))
+);
+
+
+--
+-- Name: manager_task_card_editions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_task_card_editions (
+    task_id uuid NOT NULL,
+    edition integer NOT NULL,
+    requirements text NOT NULL,
+    required_files text[] DEFAULT '{}'::text[] NOT NULL,
+    needs_acceptance boolean DEFAULT false NOT NULL,
+    state text DEFAULT 'working'::text NOT NULL,
+    result text DEFAULT ''::text NOT NULL,
+    progress jsonb,
+    CONSTRAINT manager_task_card_editions_edition_check CHECK ((edition > 0)),
+    CONSTRAINT manager_task_card_editions_state_check CHECK ((state = ANY (ARRAY['working'::text, 'awaiting_files'::text, 'review'::text, 'delivered'::text, 'stopped'::text])))
+);
+
+
+--
+-- Name: manager_task_card_handoff_files; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_task_card_handoff_files (
+    id uuid NOT NULL,
+    handoff_id uuid NOT NULL,
+    ordinal smallint NOT NULL,
+    source_path text NOT NULL,
+    name text NOT NULL,
+    digest text NOT NULL,
+    size_bytes bigint NOT NULL,
+    CONSTRAINT manager_task_card_handoff_files_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT manager_task_card_handoff_files_ordinal_check CHECK (((ordinal >= 1) AND (ordinal <= 8))),
+    CONSTRAINT manager_task_card_handoff_files_size_bytes_check CHECK (((size_bytes >= 0) AND (size_bytes <= 33554432)))
+);
+
+
+--
+-- Name: manager_task_card_handoffs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_task_card_handoffs (
+    id uuid NOT NULL,
+    task_id uuid NOT NULL,
+    edition integer NOT NULL,
+    source_session_id uuid NOT NULL,
+    source_turn_id uuid NOT NULL,
+    source_input_id uuid NOT NULL,
+    authority_input_id uuid NOT NULL,
+    source_agent_id uuid NOT NULL,
+    target_agent_id uuid NOT NULL,
+    target_epoch bigint NOT NULL,
+    source_stop_revision bigint NOT NULL,
+    operation_id text NOT NULL,
+    facts text NOT NULL,
+    state text DEFAULT 'preparing'::text NOT NULL,
+    fenced_at timestamp with time zone,
+    destination_session_id uuid,
+    error_code text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    source_lifecycle_epoch bigint,
+    target_lifecycle_epoch bigint,
+    target_capabilities jsonb,
+    retry_at timestamp with time zone,
+    CONSTRAINT manager_card_handoff_admission CHECK ((((source_lifecycle_epoch IS NULL) AND (target_lifecycle_epoch IS NULL) AND (target_capabilities IS NULL)) OR ((source_lifecycle_epoch IS NOT NULL) AND (source_lifecycle_epoch > 0) AND (target_lifecycle_epoch IS NOT NULL) AND (target_lifecycle_epoch > 0) AND (target_capabilities IS NOT NULL) AND (jsonb_typeof(target_capabilities) = 'object'::text)))),
+    CONSTRAINT manager_task_card_handoffs_check CHECK ((source_agent_id <> target_agent_id)),
+    CONSTRAINT manager_task_card_handoffs_check1 CHECK (((state = 'committed'::text) = (destination_session_id IS NOT NULL))),
+    CONSTRAINT manager_task_card_handoffs_state_check CHECK ((state = ANY (ARRAY['preparing'::text, 'safe'::text, 'committed'::text, 'blocked'::text, 'cancelled'::text])))
+);
+
+
+--
+-- Name: manager_task_card_inputs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_task_card_inputs (
+    input_id uuid NOT NULL,
+    task_id uuid NOT NULL,
+    edition integer NOT NULL
+);
+
+
+--
+-- Name: manager_task_detail_deliveries; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_task_detail_deliveries (
+    delivery_id uuid NOT NULL,
+    grant_id uuid NOT NULL,
+    source_input_id uuid NOT NULL,
+    title text NOT NULL,
+    state text NOT NULL,
+    sealed_url bytea,
+    presentation text,
+    context_settled_at timestamp with time zone,
+    CONSTRAINT manager_task_detail_deliveries_presentation_check CHECK ((presentation = ANY (ARRAY['task_detail_card'::text, 'task_detail_link'::text])))
+);
+
+
+--
+-- Name: manager_task_detail_grants; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_task_detail_grants (
+    id uuid NOT NULL,
+    token_digest bytea NOT NULL,
+    workspace_id uuid NOT NULL,
+    session_id uuid NOT NULL,
+    task_id uuid NOT NULL,
+    source_input_id uuid,
+    source_chat_session_id uuid,
+    trigger_notification_id uuid,
+    destination_conversation_id uuid NOT NULL,
+    destination_channel text NOT NULL,
+    destination_binding_id uuid,
+    destination_chat_type text NOT NULL,
+    destination_chat_id text NOT NULL,
+    destination_topic_id text NOT NULL,
+    destination_generation bigint NOT NULL,
+    scope text NOT NULL,
+    issued_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    revoked_at timestamp with time zone,
+    full_execution boolean DEFAULT false NOT NULL,
+    CONSTRAINT manager_task_detail_grants_check CHECK ((expires_at > issued_at)),
+    CONSTRAINT manager_task_detail_grants_check1 CHECK (((source_input_id IS NULL) = (source_chat_session_id IS NULL))),
+    CONSTRAINT manager_task_detail_grants_check2 CHECK (((trigger_notification_id IS NULL) = (source_input_id IS NOT NULL))),
+    CONSTRAINT manager_task_detail_grants_check3 CHECK (((scope <> 'write'::text) OR ((destination_chat_type = 'private'::text) AND (source_input_id IS NOT NULL)))),
+    CONSTRAINT manager_task_detail_grants_check4 CHECK ((((destination_channel = 'web'::text) AND (destination_binding_id IS NULL) AND (destination_generation = 0)) OR ((destination_channel <> 'web'::text) AND (destination_binding_id IS NOT NULL) AND (destination_generation > 0) AND (destination_chat_id <> ''::text)))),
+    CONSTRAINT manager_task_detail_grants_destination_channel_check CHECK ((destination_channel = ANY (ARRAY['feishu'::text, 'dingtalk'::text, 'wecom'::text, 'web'::text]))),
+    CONSTRAINT manager_task_detail_grants_destination_chat_type_check CHECK ((destination_chat_type = ANY (ARRAY['private'::text, 'group'::text]))),
+    CONSTRAINT manager_task_detail_grants_scope_check CHECK ((scope = ANY (ARRAY['read'::text, 'write'::text]))),
+    CONSTRAINT manager_task_detail_grants_token_digest_check CHECK ((octet_length(token_digest) = 32))
+);
+
+
+--
+-- Name: manager_task_detail_operations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_task_detail_operations (
+    grant_id uuid NOT NULL,
+    action text NOT NULL,
+    request_key text NOT NULL,
+    input_id uuid,
+    outcome text DEFAULT 'accepted'::text NOT NULL,
+    created_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL
+);
+
+
+--
+-- Name: manager_task_plan_operations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_task_plan_operations (
+    workspace_id uuid NOT NULL,
+    source_session_id uuid NOT NULL,
+    actor_id uuid NOT NULL,
+    request_key text NOT NULL,
+    fingerprint text NOT NULL,
+    task_id uuid NOT NULL,
+    action text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT manager_task_plan_operations_action_check CHECK ((action = ANY (ARRAY['create_todo'::text, 'start_todo'::text, 'cancel_todo'::text, 'supplement_todo'::text])))
+);
+
+
+--
+-- Name: manager_task_reports; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_task_reports (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    source_input_id uuid NOT NULL,
+    source_turn_id uuid,
+    target_session_id uuid NOT NULL,
+    status text NOT NULL,
+    target_input_id uuid,
+    reason text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    origin_chat_input_id uuid,
+    CONSTRAINT manager_task_reports_check CHECK (((status = 'admitted'::text) = (target_input_id IS NOT NULL))),
+    CONSTRAINT manager_task_reports_status_check CHECK ((status = ANY (ARRAY['received'::text, 'admitted'::text, 'suppressed'::text])))
+);
+
+
+--
+-- Name: manager_task_space_agents; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_task_space_agents (
+    task_space_id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    agent_id uuid NOT NULL,
+    status text DEFAULT 'active'::text NOT NULL,
+    admission_epoch bigint DEFAULT 1 NOT NULL,
+    CONSTRAINT manager_task_space_agents_admission_epoch_check CHECK ((admission_epoch > 0)),
+    CONSTRAINT manager_task_space_agents_status_check CHECK ((status = ANY (ARRAY['active'::text, 'removed'::text])))
+);
+
+
+--
+-- Name: manager_task_space_requests; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_task_space_requests (
+    workspace_id uuid NOT NULL,
+    actor_id uuid NOT NULL,
+    request_key text NOT NULL,
+    fingerprint text NOT NULL,
+    task_space_id uuid NOT NULL,
+    CONSTRAINT manager_task_space_requests_request_key_check CHECK (((length(request_key) >= 1) AND (length(request_key) <= 128)))
+);
+
+
+--
+-- Name: manager_task_space_summaries; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_task_space_summaries (
+    turn_id uuid NOT NULL,
+    progress_text text,
+    progress_updated_at timestamp with time zone,
+    result_text text,
+    result_updated_at timestamp with time zone,
+    CONSTRAINT manager_task_space_summaries_check CHECK (((progress_text IS NULL) = (progress_updated_at IS NULL))),
+    CONSTRAINT manager_task_space_summaries_check1 CHECK (((result_text IS NULL) = (result_updated_at IS NULL))),
+    CONSTRAINT manager_task_space_summaries_check2 CHECK (((progress_text IS NOT NULL) OR (result_text IS NOT NULL))),
+    CONSTRAINT manager_task_space_summaries_progress_text_check CHECK (((char_length(progress_text) >= 1) AND (char_length(progress_text) <= 600))),
+    CONSTRAINT manager_task_space_summaries_result_text_check CHECK (((char_length(result_text) >= 1) AND (char_length(result_text) <= 1600)))
+);
+
+
+--
+-- Name: manager_task_spaces; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_task_spaces (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    business_key text,
+    created_by uuid NOT NULL,
+    lifecycle text DEFAULT 'active'::text NOT NULL,
+    version bigint DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    debug_package_ids uuid[],
+    CONSTRAINT manager_debug_space_is_private CHECK (((debug_package_ids IS NULL) OR ((business_key IS NULL) AND (cardinality(debug_package_ids) <= 100)))),
+    CONSTRAINT manager_task_spaces_business_key_check CHECK (((length(business_key) >= 1) AND (length(business_key) <= 200))),
+    CONSTRAINT manager_task_spaces_lifecycle_check CHECK ((lifecycle = ANY (ARRAY['active'::text, 'archived'::text]))),
+    CONSTRAINT manager_task_spaces_version_check CHECK ((version > 0))
+);
+
+
+--
+-- Name: manager_tasks; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_tasks (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    conversation_id uuid,
+    source_chat_session_id uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    source_chat_input_id uuid,
+    task_space_id uuid,
+    agent_id uuid NOT NULL,
+    trigger_id uuid,
+    trigger_version bigint,
+    planning_state text DEFAULT 'started'::text NOT NULL,
+    planning_version bigint DEFAULT 1 NOT NULL,
+    planned_instruction text,
+    planned_attachments jsonb DEFAULT '[]'::jsonb NOT NULL,
+    card_title text,
+    card_goal text,
+    card_key text,
+    card_request_digest text,
+    related_task_id uuid,
+    card_edition integer DEFAULT 1 NOT NULL,
+    card_version bigint DEFAULT 1 NOT NULL,
+    handoff_task_space_id uuid,
+    execution_task_space_id uuid GENERATED ALWAYS AS (COALESCE(task_space_id, handoff_task_space_id)) STORED,
+    CONSTRAINT manager_task_handoff_space_origin CHECK (((handoff_task_space_id IS NULL) OR ((task_space_id IS NULL) AND (conversation_id IS NOT NULL) AND (card_title IS NOT NULL)))),
+    CONSTRAINT manager_task_space_owner CHECK (((conversation_id IS NULL) <> (task_space_id IS NULL))),
+    CONSTRAINT manager_task_space_source CHECK (((task_space_id IS NULL) OR ((source_chat_session_id IS NULL) AND (source_chat_input_id IS NULL)))),
+    CONSTRAINT manager_task_trigger CHECK ((((trigger_id IS NULL) = (trigger_version IS NULL)) AND ((trigger_id IS NULL) OR ((task_space_id IS NOT NULL) AND (trigger_version > 0))))),
+    CONSTRAINT manager_tasks_card_edition_check CHECK ((card_edition > 0)),
+    CONSTRAINT manager_tasks_card_version_check CHECK ((card_version > 0)),
+    CONSTRAINT manager_tasks_planned_attachments_check CHECK ((jsonb_typeof(planned_attachments) = 'array'::text)),
+    CONSTRAINT manager_tasks_planning_state_check CHECK ((planning_state = ANY (ARRAY['planned'::text, 'started'::text, 'canceled'::text]))),
+    CONSTRAINT manager_tasks_planning_version_check CHECK ((planning_version > 0)),
+    CONSTRAINT planned_task_source CHECK (((planning_state = 'started'::text) OR ((source_chat_session_id IS NOT NULL) AND (planned_instruction IS NOT NULL))))
+);
+
+
+--
+-- Name: manager_trigger_credentials; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_trigger_credentials (
+    trigger_id uuid NOT NULL,
+    key_id uuid NOT NULL,
+    ciphertext bytea NOT NULL,
+    status text DEFAULT 'active'::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT manager_trigger_credentials_status_check CHECK ((status = ANY (ARRAY['active'::text, 'revoked'::text])))
+);
+
+
+--
+-- Name: manager_trigger_events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_trigger_events (
+    id uuid NOT NULL,
+    trigger_id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    agent_id uuid NOT NULL,
+    binding_version bigint NOT NULL,
+    event_id text NOT NULL,
+    body_hash text NOT NULL,
+    action text NOT NULL,
+    payload jsonb NOT NULL,
+    occurred_at timestamp with time zone NOT NULL,
+    received_at timestamp with time zone DEFAULT now() NOT NULL,
+    task_id uuid,
+    session_id uuid,
+    input_id uuid,
+    receipt jsonb,
+    status text DEFAULT 'pending'::text NOT NULL,
+    CONSTRAINT manager_trigger_events_action_check CHECK ((action = ANY (ARRAY['create_task'::text, 'supplement_task'::text, 'cancel_task'::text, 'send_message'::text]))),
+    CONSTRAINT manager_trigger_events_binding_version_check CHECK ((binding_version > 0)),
+    CONSTRAINT manager_trigger_events_body_hash_check CHECK ((body_hash ~ '^[a-f0-9]{64}$'::text)),
+    CONSTRAINT manager_trigger_events_event_id_check CHECK (((length(event_id) >= 1) AND (length(event_id) <= 160))),
+    CONSTRAINT manager_trigger_events_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'accepted'::text, 'rejected'::text])))
+);
+
+
+--
+-- Name: manager_trigger_notification_receipts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_trigger_notification_receipts (
+    notification_id uuid NOT NULL,
+    attempt_token uuid NOT NULL,
+    receipt_digest text NOT NULL,
+    receipt jsonb NOT NULL,
+    authorization_current boolean NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: manager_trigger_notification_targets; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_trigger_notification_targets (
+    task_id uuid NOT NULL,
+    trigger_id uuid NOT NULL,
+    trigger_version bigint NOT NULL,
+    conversation_id uuid NOT NULL,
+    target jsonb NOT NULL
+);
+
+
+--
+-- Name: manager_trigger_notifications; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_trigger_notifications (
+    id uuid NOT NULL,
+    task_id uuid,
+    source_input_id uuid,
+    source_turn_id uuid,
+    conversation_id uuid NOT NULL,
+    trigger_id uuid NOT NULL,
+    trigger_version bigint NOT NULL,
+    target jsonb NOT NULL,
+    text text NOT NULL,
+    result_status text NOT NULL,
+    status text DEFAULT 'pending'::text NOT NULL,
+    context_status text DEFAULT 'pending'::text NOT NULL,
+    context_error text,
+    context_input_id uuid,
+    lease_token uuid,
+    lease_until timestamp with time zone,
+    attempt_target_digest text,
+    provider_message_id text,
+    provider_request_id text,
+    provider_session_id text,
+    provider_created_at_ms bigint,
+    provider_chat_id text,
+    provider_thread_id text,
+    authorized_at timestamp with time zone,
+    confirmed_at timestamp with time zone,
+    error_code text,
+    query_token uuid,
+    query_until timestamp with time zone,
+    next_query_at timestamp with time zone,
+    query_attempts integer DEFAULT 0 NOT NULL,
+    web_message_id uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    context_lease_token uuid,
+    context_lease_until timestamp with time zone,
+    context_job jsonb,
+    context_snapshot jsonb,
+    reminder_event_id uuid,
+    content_format text DEFAULT 'text'::text NOT NULL,
+    task_detail_card_authorized boolean DEFAULT false NOT NULL,
+    presentation text,
+    CONSTRAINT manager_trigger_notification_presentation_valid CHECK (((presentation IS NULL) OR (presentation = ANY (ARRAY['task_detail_card'::text, 'task_detail_link'::text])))),
+    CONSTRAINT manager_trigger_notifications_content_format_check CHECK ((content_format = ANY (ARRAY['text'::text, 'markdown'::text]))),
+    CONSTRAINT manager_trigger_notifications_context_status_check CHECK ((context_status = ANY (ARRAY['pending'::text, 'admitted'::text, 'unavailable'::text, 'suppressed'::text]))),
+    CONSTRAINT manager_trigger_notifications_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'leased'::text, 'sending'::text, 'accepted'::text, 'sent'::text, 'failed'::text, 'unknown'::text, 'cancelled'::text]))),
+    CONSTRAINT trigger_notification_source_check CHECK ((((reminder_event_id IS NULL) AND (task_id IS NOT NULL) AND (source_input_id IS NOT NULL)) OR ((reminder_event_id IS NOT NULL) AND (task_id IS NULL) AND (source_input_id IS NULL) AND (source_turn_id IS NULL))))
+);
+
+
+--
+-- Name: manager_triggers; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_triggers (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    agent_id uuid NOT NULL,
+    name text DEFAULT '触发器'::text NOT NULL,
+    kind text NOT NULL,
+    enabled boolean DEFAULT false NOT NULL,
+    version bigint DEFAULT 1 NOT NULL,
+    config jsonb NOT NULL,
+    allowed_actions jsonb NOT NULL,
+    notification_targets jsonb DEFAULT '[]'::jsonb NOT NULL,
+    created_by uuid NOT NULL,
+    next_due timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    last_verified_at timestamp with time zone,
+    min_execution_version bigint DEFAULT 1 NOT NULL,
+    schedule_init_retry_at timestamp with time zone,
+    schedule_retry_at timestamp with time zone,
+    schedule_failure_count integer DEFAULT 0 NOT NULL,
+    CONSTRAINT manager_triggers_execution_version_check CHECK (((min_execution_version > 0) AND (min_execution_version <= version))),
+    CONSTRAINT manager_triggers_kind_check CHECK ((kind = ANY (ARRAY['schedule'::text, 'webhook'::text]))),
+    CONSTRAINT manager_triggers_name_check CHECK (((length(name) >= 1) AND (length(name) <= 100))),
+    CONSTRAINT manager_triggers_version_check CHECK ((version > 0))
+);
+
+
+--
+-- Name: manager_turns; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_turns (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    session_id uuid NOT NULL,
+    input_id uuid NOT NULL,
+    turn_no bigint NOT NULL,
+    assignment_id uuid NOT NULL,
+    generation bigint NOT NULL,
+    status text NOT NULL,
+    result_summary text,
+    error jsonb,
+    usage jsonb,
+    has_unknown_tool_results boolean DEFAULT false NOT NULL,
+    started_at timestamp with time zone DEFAULT now() NOT NULL,
+    finished_at timestamp with time zone,
+    capability_snapshot jsonb,
+    CONSTRAINT manager_turns_check CHECK (((status = ANY (ARRAY['running'::text, 'stopping'::text])) = (finished_at IS NULL))),
+    CONSTRAINT manager_turns_status_check CHECK ((status = ANY (ARRAY['running'::text, 'stopping'::text, 'completed'::text, 'failed'::text, 'canceled'::text, 'interrupted'::text]))),
+    CONSTRAINT manager_turns_turn_no_check CHECK ((turn_no > 0))
+);
+
+
+--
+-- Name: manager_web_attachments; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_web_attachments (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    conversation_id uuid NOT NULL,
+    actor_id uuid NOT NULL,
+    request_key text NOT NULL,
+    name text NOT NULL,
+    size bigint NOT NULL,
+    status text DEFAULT 'downloading'::text NOT NULL,
+    path text DEFAULT ''::text NOT NULL,
+    upload_token uuid,
+    expires_at timestamp with time zone NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT manager_web_attachments_check CHECK (((status = 'ready'::text) = (path <> ''::text))),
+    CONSTRAINT manager_web_attachments_check1 CHECK (((status = 'downloading'::text) OR (upload_token IS NULL))),
+    CONSTRAINT manager_web_attachments_name_check CHECK (((length(name) >= 1) AND (length(name) <= 255))),
+    CONSTRAINT manager_web_attachments_request_key_check CHECK (((length(request_key) >= 1) AND (length(request_key) <= 128))),
+    CONSTRAINT manager_web_attachments_size_check CHECK (((size >= 0) AND (size <= 33554432))),
+    CONSTRAINT manager_web_attachments_status_check CHECK ((status = ANY (ARRAY['downloading'::text, 'ready'::text, 'failed'::text])))
+);
+
+
+--
+-- Name: manager_web_group_inbox; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_web_group_inbox (
+    id uuid NOT NULL,
+    group_id uuid NOT NULL,
+    message_id uuid NOT NULL,
+    agent_id uuid NOT NULL,
+    sender_id uuid NOT NULL,
+    message_seq bigint NOT NULL,
+    group_epoch bigint NOT NULL,
+    agent_epoch bigint NOT NULL,
+    member_epoch bigint NOT NULL,
+    status text DEFAULT 'pending'::text NOT NULL,
+    error_code text,
+    conversation_id uuid,
+    input_id uuid,
+    reply_done boolean DEFAULT false NOT NULL,
+    CONSTRAINT manager_web_group_inbox_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'accepted'::text, 'rejected'::text])))
+);
+
+
+--
+-- Name: manager_web_group_messages; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_web_group_messages (
+    id uuid NOT NULL,
+    group_id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    seq bigint NOT NULL,
+    author_kind text NOT NULL,
+    sender_id uuid,
+    agent_id uuid,
+    display_name text NOT NULL,
+    text text NOT NULL,
+    mention_agent_ids jsonb DEFAULT '[]'::jsonb NOT NULL,
+    request_key text,
+    fingerprint text,
+    origin_input_id uuid,
+    created_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
+    CONSTRAINT manager_web_group_messages_author_kind_check CHECK ((author_kind = ANY (ARRAY['user'::text, 'assistant'::text, 'system'::text])))
+);
+
+
+--
+-- Name: manager_web_group_streams; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_web_group_streams (
+    group_id uuid NOT NULL,
+    last_seq bigint DEFAULT 0 NOT NULL
+);
+
+
+--
+-- Name: manager_web_reply_artifacts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_web_reply_artifacts (
+    chat_turn_id uuid NOT NULL,
+    artifact_id uuid NOT NULL,
+    "position" bigint NOT NULL
+);
+
+
+--
+-- Name: manager_web_reply_artifacts_position_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+ALTER TABLE manager_web_reply_artifacts ALTER COLUMN "position" ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME manager_web_reply_artifacts_position_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+--
+-- Name: manager_webhook_deliveries; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_webhook_deliveries (
+    trigger_id uuid NOT NULL,
+    delivery_id text NOT NULL,
+    event_id uuid NOT NULL
+);
+
+
+--
+-- Name: manager_webhook_payloads; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_webhook_payloads (
+    event_id uuid NOT NULL,
+    source text NOT NULL,
+    event_name text NOT NULL,
+    content_type text NOT NULL,
+    body bytea NOT NULL,
+    as_file boolean NOT NULL,
+    CONSTRAINT manager_webhook_payloads_body_check CHECK ((octet_length(body) <= 262144))
+);
+
+
+--
+-- Name: manager_work_amendments; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_work_amendments (
+    work_item_id uuid NOT NULL,
+    requirements_version bigint NOT NULL,
+    request_key text NOT NULL,
+    source_input_id uuid NOT NULL,
+    input_id uuid NOT NULL,
+    content text NOT NULL,
+    CONSTRAINT manager_work_amendments_content_check CHECK (((length(content) >= 1) AND (length(content) <= 4000))),
+    CONSTRAINT manager_work_amendments_requirements_version_check CHECK ((requirements_version > 1))
+);
+
+
+--
+-- Name: manager_work_assignments; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_work_assignments (
+    id uuid NOT NULL,
+    work_item_id uuid NOT NULL,
+    source_agent_id uuid NOT NULL,
+    target_agent_id uuid NOT NULL,
+    session_id uuid NOT NULL,
+    summary text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    boundary_id uuid
+);
+
+
+--
+-- Name: manager_work_boundaries; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_work_boundaries (
+    id uuid NOT NULL,
+    session_id uuid NOT NULL,
+    turn_id uuid NOT NULL,
+    input_id uuid NOT NULL,
+    stop_revision bigint NOT NULL,
+    operation_id text NOT NULL,
+    kind text NOT NULL,
+    work_item_id uuid,
+    payload jsonb NOT NULL,
+    state text DEFAULT 'preparing'::text NOT NULL,
+    fenced_at timestamp with time zone,
+    error_code text,
+    retry_after timestamp with time zone,
+    target_epoch bigint,
+    requirements_version bigint DEFAULT 1 NOT NULL,
+    CONSTRAINT manager_work_boundaries_check CHECK (((state <> ALL (ARRAY['safe'::text, 'committed'::text])) OR (fenced_at IS NOT NULL))),
+    CONSTRAINT manager_work_boundaries_kind_check CHECK ((kind = ANY (ARRAY['handoff'::text, 'submit'::text]))),
+    CONSTRAINT manager_work_boundaries_requirements_version_check CHECK ((requirements_version > 0)),
+    CONSTRAINT manager_work_boundaries_state_check CHECK ((state = ANY (ARRAY['preparing'::text, 'safe'::text, 'committed'::text, 'blocked'::text, 'cancelled'::text])))
+);
+
+
+--
+-- Name: manager_work_events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_work_events (
+    id bigint NOT NULL,
+    work_item_id uuid NOT NULL,
+    kind text NOT NULL,
+    agent_id uuid,
+    target_agent_id uuid,
+    turn_id uuid,
+    summary text DEFAULT ''::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    notify boolean DEFAULT false NOT NULL,
+    notified_at timestamp with time zone,
+    CONSTRAINT manager_work_events_check CHECK (((NOT notify) OR (kind = ANY (ARRAY['created'::text, 'returned'::text, 'completed'::text, 'failed'::text])))),
+    CONSTRAINT manager_work_events_kind_check CHECK ((kind = ANY (ARRAY['created'::text, 'handoff'::text, 'started'::text, 'submitted'::text, 'returned'::text, 'completed'::text, 'blocked'::text, 'failed'::text, 'cancelled'::text])))
+);
+
+
+--
+-- Name: manager_work_events_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+ALTER TABLE manager_work_events ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME manager_work_events_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+--
+-- Name: manager_work_file_selections; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_work_file_selections (
+    boundary_id uuid NOT NULL,
+    file_id uuid NOT NULL,
+    parent_boundary_id uuid
+);
+
+
+--
+-- Name: manager_work_files; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_work_files (
+    id uuid NOT NULL,
+    boundary_id uuid NOT NULL,
+    name text NOT NULL,
+    digest text NOT NULL,
+    size_bytes bigint NOT NULL,
+    CONSTRAINT manager_work_files_size_bytes_check CHECK (((size_bytes >= 0) AND (size_bytes <= 33554432)))
+);
+
+
+--
+-- Name: manager_work_items; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_work_items (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    root_session_id uuid NOT NULL,
+    root_turn_id uuid NOT NULL,
+    authority_input_id uuid NOT NULL,
+    root_stop_revision bigint NOT NULL,
+    task_space_id uuid NOT NULL,
+    title text NOT NULL,
+    goal text NOT NULL,
+    criteria text NOT NULL,
+    status text NOT NULL,
+    version bigint DEFAULT 1 NOT NULL,
+    current_assignment_id uuid,
+    current_submission_id uuid,
+    acceptance_evidence text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    reason text DEFAULT ''::text NOT NULL,
+    requirements_version bigint DEFAULT 1 NOT NULL,
+    CONSTRAINT manager_work_items_requirements_version_check CHECK ((requirements_version > 0)),
+    CONSTRAINT manager_work_items_status_check CHECK ((status = ANY (ARRAY['working'::text, 'awaiting_acceptance'::text, 'completed'::text, 'failed'::text, 'blocked'::text, 'cancelled'::text]))),
+    CONSTRAINT manager_work_items_version_check CHECK ((version > 0))
+);
+
+
+--
+-- Name: manager_work_notice_targets; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_work_notice_targets (
+    event_id bigint NOT NULL,
+    conversation_id uuid NOT NULL,
+    trigger_notice_id uuid,
+    channel_delivery_id uuid,
+    status text NOT NULL
+);
+
+
+--
+-- Name: manager_xiaohongshu_dispatches; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE manager_xiaohongshu_dispatches (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    agent_id uuid NOT NULL,
+    session_id uuid NOT NULL,
+    input_id uuid NOT NULL,
+    turn_id uuid NOT NULL,
+    binding_id uuid NOT NULL,
+    action text NOT NULL,
+    payload jsonb NOT NULL,
+    review text NOT NULL,
+    review_hash bytea NOT NULL,
+    status text DEFAULT 'proposed'::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    claimed_at timestamp with time zone,
+    CONSTRAINT manager_xiaohongshu_dispatches_action_check CHECK ((action = ANY (ARRAY['post_comment'::text, 'publish_note'::text]))),
+    CONSTRAINT manager_xiaohongshu_dispatches_review_hash_check CHECK ((octet_length(review_hash) = 32)),
+    CONSTRAINT manager_xiaohongshu_dispatches_status_check CHECK ((status = ANY (ARRAY['proposed'::text, 'sending'::text, 'succeeded'::text, 'unknown'::text])))
+);
+
+
+--
+-- Name: platform_accounts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_accounts (
+    id uuid NOT NULL,
+    email text NOT NULL,
+    name text NOT NULL,
+    password_hash text,
+    email_verified boolean DEFAULT false NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    is_platform_admin boolean DEFAULT false NOT NULL,
+    platform_admin_version bigint DEFAULT 1 NOT NULL,
+    mcp_workspace_id uuid,
+    market_onboarding_collapsed_version bigint,
+    CONSTRAINT platform_accounts_email_check CHECK ((email = lower(email))),
+    CONSTRAINT platform_accounts_market_onboarding_collapsed_version_check CHECK (((market_onboarding_collapsed_version IS NULL) OR (market_onboarding_collapsed_version >= 0))),
+    CONSTRAINT platform_accounts_platform_admin_version_check CHECK ((platform_admin_version > 0)),
+    CONSTRAINT platform_mcp_identity CHECK (((mcp_workspace_id IS NULL) OR ((email = ('mcp:'::text || (id)::text)) AND (password_hash IS NULL) AND (NOT email_verified) AND (NOT is_platform_admin))))
+);
+
+
+--
+-- Name: platform_admin_state; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_admin_state (
+    singleton boolean NOT NULL,
+    initialized_by uuid,
+    initialized_at timestamp with time zone,
+    CONSTRAINT platform_admin_state_check CHECK (((initialized_by IS NULL) = (initialized_at IS NULL))),
+    CONSTRAINT platform_admin_state_singleton_check CHECK (singleton)
+);
+
+
+--
+-- Name: platform_agent_channel_maintainers; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_agent_channel_maintainers (
+    workspace_id uuid NOT NULL,
+    agent_id uuid NOT NULL,
+    binding_id uuid NOT NULL,
+    identity_epoch bigint NOT NULL,
+    external_id text NOT NULL,
+    ref jsonb NOT NULL,
+    display_name text NOT NULL,
+    granted_by uuid NOT NULL,
+    granted_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT platform_agent_channel_maintainers_external_id_check CHECK (((length(external_id) >= 1) AND (length(external_id) <= 512))),
+    CONSTRAINT platform_agent_channel_maintainers_identity_epoch_check CHECK ((identity_epoch > 0)),
+    CONSTRAINT platform_agent_channel_maintainers_ref_check CHECK ((jsonb_typeof(ref) = 'object'::text))
+);
+
+
+--
+-- Name: platform_agent_human_recipients; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_agent_human_recipients (
+    agent_id uuid NOT NULL,
+    version bigint NOT NULL,
+    recipients jsonb NOT NULL,
+    CONSTRAINT platform_agent_human_recipients_recipients_check CHECK ((jsonb_typeof(recipients) = 'array'::text)),
+    CONSTRAINT platform_agent_human_recipients_version_check CHECK ((version > 0))
+);
+
+
+--
+-- Name: platform_agent_maintainer_audit; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_agent_maintainer_audit (
+    workspace_id uuid NOT NULL,
+    agent_id uuid NOT NULL,
+    version bigint NOT NULL,
+    actor_account_id uuid NOT NULL,
+    added jsonb NOT NULL,
+    removed jsonb NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT platform_agent_maintainer_audit_added_check CHECK ((jsonb_typeof(added) = 'array'::text)),
+    CONSTRAINT platform_agent_maintainer_audit_removed_check CHECK ((jsonb_typeof(removed) = 'array'::text)),
+    CONSTRAINT platform_agent_maintainer_audit_version_check CHECK ((version > 1))
+);
+
+
+--
+-- Name: platform_agent_maintainers; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_agent_maintainers (
+    workspace_id uuid NOT NULL,
+    agent_id uuid NOT NULL,
+    user_id uuid NOT NULL,
+    granted_by uuid NOT NULL,
+    granted_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: platform_agent_model_keys; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_agent_model_keys (
+    agent_id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    payer_account_id uuid NOT NULL,
+    key_hash bytea NOT NULL,
+    key_ciphertext bytea NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: platform_agent_plugin_connection_settings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_agent_plugin_connection_settings (
+    workspace_id uuid NOT NULL,
+    agent_id uuid NOT NULL,
+    plugin_id uuid NOT NULL,
+    source text NOT NULL,
+    revision bigint NOT NULL,
+    updated_by uuid,
+    authorization_id uuid,
+    CONSTRAINT platform_agent_plugin_connection_settings_check CHECK (((authorization_id IS NULL) OR (source = 'workspace'::text))),
+    CONSTRAINT platform_agent_plugin_connection_settings_revision_check CHECK ((revision >= 0)),
+    CONSTRAINT platform_agent_plugin_connection_settings_source_check CHECK ((source = ANY (ARRAY['workspace'::text, 'agent'::text, 'none'::text])))
+);
+
+
+--
+-- Name: platform_agent_template_resource_imports; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_agent_template_resource_imports (
+    workspace_id uuid NOT NULL,
+    template_version_id uuid NOT NULL,
+    resource_key text NOT NULL,
+    kind text NOT NULL,
+    skill_id uuid,
+    skill_version_id uuid,
+    plugin_id uuid,
+    plugin_version_id uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT platform_agent_template_resource_imports_check CHECK ((((kind = 'skill'::text) AND (skill_id IS NOT NULL) AND (skill_version_id IS NOT NULL) AND (plugin_id IS NULL) AND (plugin_version_id IS NULL)) OR ((kind = 'plugin'::text) AND (plugin_id IS NOT NULL) AND (plugin_version_id IS NOT NULL) AND (skill_id IS NULL) AND (skill_version_id IS NULL)))),
+    CONSTRAINT platform_agent_template_resource_imports_kind_check CHECK ((kind = ANY (ARRAY['skill'::text, 'plugin'::text])))
+);
+
+
+--
+-- Name: platform_agent_template_version_resources; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_agent_template_version_resources (
+    template_version_id uuid NOT NULL,
+    resource_key text NOT NULL,
+    kind text NOT NULL,
+    source_workspace_id uuid,
+    skill_id uuid,
+    skill_version_id uuid,
+    plugin_id uuid,
+    plugin_version_id uuid,
+    CONSTRAINT platform_agent_template_version_resources_check CHECK ((((kind = 'skill'::text) AND (skill_id IS NOT NULL) AND (skill_version_id IS NOT NULL) AND (plugin_id IS NULL) AND (plugin_version_id IS NULL)) OR ((kind = 'plugin'::text) AND (plugin_id IS NOT NULL) AND (plugin_version_id IS NOT NULL) AND (skill_id IS NULL) AND (skill_version_id IS NULL)))),
+    CONSTRAINT platform_agent_template_version_resources_kind_check CHECK ((kind = ANY (ARRAY['skill'::text, 'plugin'::text])))
+);
+
+
+--
+-- Name: platform_agent_template_versions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_agent_template_versions (
+    id uuid NOT NULL,
+    template_id uuid NOT NULL,
+    sequence bigint NOT NULL,
+    content jsonb NOT NULL,
+    change_note text DEFAULT ''::text NOT NULL,
+    created_by uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    published_by uuid,
+    published_at timestamp with time zone,
+    catalog_revision bigint,
+    CONSTRAINT platform_agent_template_versions_catalog_revision_check CHECK ((catalog_revision > 0)),
+    CONSTRAINT platform_agent_template_versions_check CHECK (((catalog_revision IS NULL) = (created_by IS NOT NULL))),
+    CONSTRAINT platform_agent_template_versions_check1 CHECK (
+CASE
+    WHEN (catalog_revision IS NULL) THEN ((published_by IS NULL) = (published_at IS NULL))
+    ELSE ((published_by IS NULL) AND (published_at IS NOT NULL))
+END),
+    CONSTRAINT platform_agent_template_versions_content_check CHECK ((jsonb_typeof(content) = 'object'::text)),
+    CONSTRAINT platform_agent_template_versions_sequence_check CHECK ((sequence > 0))
+);
+
+
+--
+-- Name: platform_agent_templates; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_agent_templates (
+    id uuid NOT NULL,
+    scope text NOT NULL,
+    owner_workspace_id uuid,
+    version bigint DEFAULT 1 NOT NULL,
+    latest_version_id uuid NOT NULL,
+    published_version_id uuid,
+    is_listed boolean DEFAULT false NOT NULL,
+    recommended_rank integer DEFAULT 0 NOT NULL,
+    created_by uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    builtin_key text,
+    CONSTRAINT platform_agent_templates_check CHECK (((scope = 'workspace'::text) = (owner_workspace_id IS NOT NULL))),
+    CONSTRAINT platform_agent_templates_check1 CHECK (((NOT is_listed) OR (published_version_id IS NOT NULL))),
+    CONSTRAINT platform_agent_templates_check2 CHECK (((builtin_key IS NULL) = (created_by IS NOT NULL))),
+    CONSTRAINT platform_agent_templates_check3 CHECK (((builtin_key IS NULL) OR (scope = 'official'::text))),
+    CONSTRAINT platform_agent_templates_scope_check CHECK ((scope = ANY (ARRAY['official'::text, 'workspace'::text]))),
+    CONSTRAINT platform_agent_templates_version_check CHECK ((version > 0))
+);
+
+
+--
+-- Name: platform_agent_versions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_agent_versions (
+    workspace_id uuid NOT NULL,
+    agent_id uuid NOT NULL,
+    version bigint NOT NULL,
+    name text NOT NULL,
+    role text NOT NULL,
+    avatar text NOT NULL,
+    instruction text NOT NULL,
+    model_profile_id uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    platform_model_id uuid,
+    follows_default_model boolean DEFAULT false NOT NULL,
+    CONSTRAINT platform_agent_versions_model_selection_check CHECK ((num_nonnulls(model_profile_id, platform_model_id) =
+CASE
+    WHEN follows_default_model THEN 0
+    ELSE 1
+END)),
+    CONSTRAINT platform_agent_versions_version_check CHECK ((version > 0))
+);
+
+
+--
+-- Name: platform_agents; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_agents (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    name text NOT NULL,
+    role text DEFAULT ''::text NOT NULL,
+    avatar text DEFAULT ''::text NOT NULL,
+    instruction text DEFAULT ''::text NOT NULL,
+    model_profile_id uuid,
+    enabled boolean DEFAULT true NOT NULL,
+    version bigint NOT NULL,
+    config_version bigint NOT NULL,
+    admission_epoch bigint NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    source_agent_template_version_id uuid,
+    template_parameters jsonb DEFAULT '{}'::jsonb NOT NULL,
+    web_access jsonb DEFAULT '{"mode": "workspace", "deny_member_ids": [], "allow_member_ids": []}'::jsonb NOT NULL,
+    platform_model_id uuid,
+    usage_config jsonb DEFAULT '{"access": {"deny": [], "mode": "allowlist", "allow": [], "group_members_enabled": true}, "history": {"limit": 20, "enabled": false, "channels": []}, "trigger": {"mention": true, "regexes": [], "keywords": []}}'::jsonb NOT NULL,
+    usage_version bigint DEFAULT 1 NOT NULL,
+    creator_account_id uuid NOT NULL,
+    maintainers_version bigint DEFAULT 1 NOT NULL,
+    follows_default_model boolean DEFAULT false NOT NULL,
+    harness text DEFAULT 'pi'::text NOT NULL,
+    reasoning_effort text DEFAULT ''::text NOT NULL,
+    chat_lifecycle_epoch bigint DEFAULT 1 NOT NULL,
+    CONSTRAINT platform_agents_admission_epoch_check CHECK ((admission_epoch > 0)),
+    CONSTRAINT platform_agents_avatar_check CHECK ((length(avatar) <= 100)),
+    CONSTRAINT platform_agents_check CHECK (((source_agent_template_version_id IS NOT NULL) OR (template_parameters = '{}'::jsonb))),
+    CONSTRAINT platform_agents_check1 CHECK (((reasoning_effort = ''::text) OR ((harness = 'codex'::text) AND (model_profile_id IS NOT NULL) AND (reasoning_effort ~ '^[a-z][a-z0-9_-]{0,31}$'::text)))),
+    CONSTRAINT platform_agents_config_version_check CHECK ((config_version > 0)),
+    CONSTRAINT platform_agents_harness_check CHECK ((harness = ANY (ARRAY['pi'::text, 'codex'::text, 'claude_code'::text]))),
+    CONSTRAINT platform_agents_instruction_check CHECK ((length(instruction) <= 8000)),
+    CONSTRAINT platform_agents_maintainers_version_check CHECK ((maintainers_version > 0)),
+    CONSTRAINT platform_agents_model_selection_check CHECK ((num_nonnulls(model_profile_id, platform_model_id) =
+CASE
+    WHEN follows_default_model THEN 0
+    ELSE 1
+END)),
+    CONSTRAINT platform_agents_name_check CHECK (((length(name) >= 1) AND (length(name) <= 100))),
+    CONSTRAINT platform_agents_role_check CHECK ((length(role) <= 2000)),
+    CONSTRAINT platform_agents_template_parameters_check CHECK ((jsonb_typeof(template_parameters) = 'object'::text)),
+    CONSTRAINT platform_agents_usage_config_check CHECK ((jsonb_typeof(usage_config) = 'object'::text)),
+    CONSTRAINT platform_agents_usage_version_check CHECK ((usage_version > 0)),
+    CONSTRAINT platform_agents_version_check CHECK ((version > 0)),
+    CONSTRAINT platform_agents_web_access_check CHECK (COALESCE(((jsonb_typeof(web_access) = 'object'::text) AND ((web_access ->> 'mode'::text) = ANY (ARRAY['workspace'::text, 'allowlist'::text])) AND (jsonb_typeof((web_access -> 'allow_member_ids'::text)) = 'array'::text) AND (jsonb_typeof((web_access -> 'deny_member_ids'::text)) = 'array'::text)), false))
+);
+
+
+--
+-- Name: platform_assistant_provisioning; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_assistant_provisioning (
+    workspace_id uuid NOT NULL,
+    status text DEFAULT 'pending'::text NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
+    next_attempt_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT platform_assistant_provisioning_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'provisioned'::text, 'skipped'::text, 'failed'::text])))
+);
+
+
+--
+-- Name: platform_assistant_settings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_assistant_settings (
+    singleton boolean DEFAULT true NOT NULL,
+    enabled boolean DEFAULT false NOT NULL,
+    version bigint DEFAULT 1 NOT NULL,
+    updated_by uuid,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT platform_assistant_settings_singleton_check CHECK (singleton),
+    CONSTRAINT platform_assistant_settings_version_check CHECK ((version > 0))
+);
+
+
+--
+-- Name: platform_capability_package_plugins; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_capability_package_plugins (
+    workspace_id uuid NOT NULL,
+    package_id uuid NOT NULL,
+    plugin_id uuid NOT NULL,
+    version_id uuid NOT NULL,
+    tool_grants jsonb,
+    CONSTRAINT platform_capability_package_plugins_tool_grants_check CHECK (((tool_grants IS NULL) OR (jsonb_typeof(tool_grants) = 'array'::text)))
+);
+
+
+--
+-- Name: platform_capability_package_skills; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_capability_package_skills (
+    workspace_id uuid NOT NULL,
+    package_id uuid NOT NULL,
+    skill_id uuid NOT NULL,
+    version_id uuid NOT NULL
+);
+
+
+--
+-- Name: platform_capability_package_versions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_capability_package_versions (
+    workspace_id uuid NOT NULL,
+    package_id uuid NOT NULL,
+    version bigint NOT NULL,
+    snapshot jsonb NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT platform_capability_package_versions_version_check CHECK ((version > 0))
+);
+
+
+--
+-- Name: platform_capability_packages; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_capability_packages (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    agent_id uuid,
+    source_template_id uuid,
+    name text NOT NULL,
+    description text DEFAULT ''::text NOT NULL,
+    enabled boolean DEFAULT true NOT NULL,
+    version bigint NOT NULL,
+    scope jsonb NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    source_package_key text,
+    trigger_scope jsonb DEFAULT '{"mode": "all", "deny_trigger_ids": [], "allow_trigger_ids": []}'::jsonb NOT NULL,
+    conversation_scope jsonb,
+    work_scope jsonb DEFAULT '{"mode": "inherit", "employee_ids": []}'::jsonb NOT NULL,
+    assistant_tool_set text,
+    CONSTRAINT platform_capability_packages_check CHECK (((assistant_tool_set IS NULL) OR ((assistant_tool_set = ANY (ARRAY['platform'::text, 'demo'::text])) AND (agent_id IS NOT NULL)))),
+    CONSTRAINT platform_capability_packages_conversation_scope_check CHECK (((conversation_scope IS NULL) OR (jsonb_typeof(conversation_scope) = 'object'::text))),
+    CONSTRAINT platform_capability_packages_description_check CHECK ((length(description) <= 2000)),
+    CONSTRAINT platform_capability_packages_name_check CHECK (((length(name) >= 1) AND (length(name) <= 100))),
+    CONSTRAINT platform_capability_packages_version_check CHECK ((version > 0))
+);
+
+
+--
+-- Name: platform_catalog_oauth_settings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_catalog_oauth_settings (
+    workspace_id uuid NOT NULL,
+    plugin_version_id uuid NOT NULL,
+    client_id uuid NOT NULL,
+    endpoint text NOT NULL,
+    scopes text NOT NULL,
+    read_tools text[] NOT NULL
+);
+
+
+--
+-- Name: platform_channel_config_clock; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_channel_config_clock (
+    id boolean DEFAULT true NOT NULL,
+    revision bigint DEFAULT 0 NOT NULL,
+    notified_revision bigint DEFAULT 0 NOT NULL,
+    CONSTRAINT platform_channel_config_clock_id_check CHECK (id)
+);
+
+
+--
+-- Name: platform_channel_directory_departments; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_channel_directory_departments (
+    binding_id uuid NOT NULL,
+    department_id text NOT NULL,
+    display_name text NOT NULL,
+    parent_id text DEFAULT ''::text NOT NULL,
+    leader_ids jsonb DEFAULT '[]'::jsonb NOT NULL,
+    leaders_known boolean DEFAULT false NOT NULL,
+    CONSTRAINT platform_channel_directory_departments_leader_ids_check CHECK ((jsonb_typeof(leader_ids) = 'array'::text))
+);
+
+
+--
+-- Name: platform_channel_directory_state; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_channel_directory_state (
+    binding_id uuid NOT NULL,
+    identity_epoch bigint NOT NULL,
+    connection_generation bigint NOT NULL,
+    external_tenant_id text NOT NULL,
+    snapshot_version bigint DEFAULT 0 NOT NULL,
+    full_snapshot boolean DEFAULT false NOT NULL,
+    last_result text DEFAULT 'never'::text NOT NULL,
+    error_code text DEFAULT ''::text NOT NULL,
+    synced_at timestamp with time zone,
+    expires_at timestamp with time zone,
+    next_sync_at timestamp with time zone DEFAULT now() NOT NULL,
+    sync_requested boolean DEFAULT true NOT NULL,
+    lease_token uuid,
+    lease_until timestamp with time zone,
+    user_count integer DEFAULT 0 NOT NULL,
+    department_count integer DEFAULT 0 NOT NULL,
+    CONSTRAINT platform_channel_directory_state_last_result_check CHECK ((last_result = ANY (ARRAY['never'::text, 'ready'::text, 'failed'::text, 'invalidated'::text])))
+);
+
+
+--
+-- Name: platform_channel_directory_users; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_channel_directory_users (
+    binding_id uuid NOT NULL,
+    user_id text NOT NULL,
+    display_name text NOT NULL,
+    status text NOT NULL,
+    department_ids jsonb NOT NULL,
+    memberships_known boolean NOT NULL,
+    direct_manager_id text,
+    direct_manager_known boolean DEFAULT false NOT NULL,
+    aliases jsonb DEFAULT '[]'::jsonb NOT NULL,
+    CONSTRAINT directory_manager_known CHECK ((direct_manager_known OR (direct_manager_id IS NULL))),
+    CONSTRAINT platform_channel_directory_users_aliases_check CHECK ((jsonb_typeof(aliases) = 'array'::text)),
+    CONSTRAINT platform_channel_directory_users_department_ids_check CHECK ((jsonb_typeof(department_ids) = 'array'::text)),
+    CONSTRAINT platform_channel_directory_users_status_check CHECK ((status = ANY (ARRAY['active'::text, 'inactive'::text, 'unknown'::text])))
+);
+
+
+--
+-- Name: platform_channel_download_settings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_channel_download_settings (
+    singleton boolean NOT NULL,
+    version bigint NOT NULL,
+    validate_public_ip boolean DEFAULT true NOT NULL,
+    updated_by uuid,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT platform_channel_download_settings_singleton_check CHECK (singleton),
+    CONSTRAINT platform_channel_download_settings_version_check CHECK ((version > 0))
+);
+
+
+--
+-- Name: platform_channel_group_candidates; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_channel_group_candidates (
+    id uuid NOT NULL,
+    binding_id uuid NOT NULL,
+    identity_epoch bigint NOT NULL,
+    external_tenant_id text NOT NULL,
+    connection_generation bigint NOT NULL,
+    config_revision bigint NOT NULL,
+    external_chat_id text NOT NULL,
+    display_name text DEFAULT ''::text NOT NULL,
+    confirmed_at timestamp with time zone DEFAULT now() NOT NULL,
+    expires_at timestamp with time zone NOT NULL
+);
+
+
+--
+-- Name: platform_channel_observed_chats; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_channel_observed_chats (
+    binding_id uuid NOT NULL,
+    identity_epoch bigint NOT NULL,
+    external_tenant_id text NOT NULL,
+    external_chat_id text NOT NULL,
+    display_name text DEFAULT ''::text NOT NULL,
+    observed_at timestamp with time zone DEFAULT now() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL
+);
+
+
+--
+-- Name: platform_community_settings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_community_settings (
+    singleton boolean DEFAULT true NOT NULL,
+    version bigint DEFAULT 0 NOT NULL,
+    enabled boolean DEFAULT true NOT NULL,
+    groups jsonb DEFAULT '[]'::jsonb NOT NULL,
+    contacts jsonb DEFAULT '[]'::jsonb NOT NULL,
+    updated_by uuid,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT platform_community_settings_contacts_check CHECK ((jsonb_typeof(contacts) = 'array'::text)),
+    CONSTRAINT platform_community_settings_groups_check CHECK ((jsonb_typeof(groups) = 'array'::text)),
+    CONSTRAINT platform_community_settings_singleton_check CHECK (singleton),
+    CONSTRAINT platform_community_settings_version_check CHECK ((version >= 0))
+);
+
+
+--
+-- Name: platform_credit_ledger; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_credit_ledger (
+    id uuid NOT NULL,
+    account_id uuid NOT NULL,
+    wallet_version bigint NOT NULL,
+    kind text NOT NULL,
+    amount_units bigint NOT NULL,
+    balance_after_units bigint NOT NULL,
+    agent_id uuid,
+    usage_id uuid,
+    biz_key text NOT NULL,
+    request_fingerprint text,
+    operator_id uuid,
+    reason text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    image_generation_id uuid,
+    video_generation_id uuid,
+    CONSTRAINT platform_credit_ledger_check CHECK ((((kind = 'signup_bonus'::text) AND (amount_units >= 0) AND (usage_id IS NULL) AND (agent_id IS NULL) AND (image_generation_id IS NULL) AND (video_generation_id IS NULL)) OR ((kind = 'admin_grant'::text) AND (amount_units > 0) AND (operator_id IS NOT NULL) AND (reason IS NOT NULL) AND (usage_id IS NULL) AND (agent_id IS NULL) AND (image_generation_id IS NULL) AND (video_generation_id IS NULL)) OR ((kind = 'model_charge'::text) AND (amount_units <= 0) AND (usage_id IS NOT NULL) AND (agent_id IS NOT NULL) AND (image_generation_id IS NULL) AND (video_generation_id IS NULL)) OR ((kind = 'referral_bonus'::text) AND (amount_units = 100000000) AND (usage_id IS NULL) AND (agent_id IS NULL) AND (operator_id IS NULL) AND (image_generation_id IS NULL) AND (video_generation_id IS NULL)) OR ((kind = 'image_charge'::text) AND (amount_units < 0) AND (usage_id IS NULL) AND (agent_id IS NOT NULL) AND (image_generation_id IS NOT NULL) AND (video_generation_id IS NULL)) OR ((kind = 'video_charge'::text) AND (amount_units < 0) AND (usage_id IS NULL) AND (agent_id IS NOT NULL) AND (image_generation_id IS NULL) AND (video_generation_id IS NOT NULL)))),
+    CONSTRAINT platform_credit_ledger_wallet_version_check CHECK ((wallet_version > 0))
+);
+
+
+--
+-- Name: platform_credit_settings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_credit_settings (
+    id smallint NOT NULL,
+    signup_bonus_units bigint DEFAULT 1000000000 NOT NULL,
+    version bigint DEFAULT 1 NOT NULL,
+    updated_by uuid,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    referral_rewards_enabled boolean DEFAULT false NOT NULL,
+    referral_rewards_version bigint DEFAULT 0 NOT NULL,
+    CONSTRAINT platform_credit_settings_id_check CHECK ((id = 1)),
+    CONSTRAINT platform_credit_settings_referral_rewards_version_check CHECK ((referral_rewards_version >= 0)),
+    CONSTRAINT platform_credit_settings_signup_bonus_units_check CHECK ((signup_bonus_units >= 0)),
+    CONSTRAINT platform_credit_settings_version_check CHECK ((version > 0))
+);
+
+
+--
+-- Name: platform_credit_wallets; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_credit_wallets (
+    account_id uuid NOT NULL,
+    balance_units bigint DEFAULT 0 NOT NULL,
+    version bigint DEFAULT 0 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT platform_credit_wallets_version_check CHECK ((version >= 0))
+);
+
+
+--
+-- Name: platform_default_plugin_settings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_default_plugin_settings (
+    plugin_id uuid NOT NULL,
+    enabled boolean DEFAULT false NOT NULL,
+    version bigint DEFAULT 0 NOT NULL,
+    active_config_version bigint,
+    updated_by uuid,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT platform_default_plugin_settings_version_check CHECK ((version >= 0))
+);
+
+
+--
+-- Name: platform_developer_mode_settings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_developer_mode_settings (
+    singleton boolean DEFAULT true NOT NULL,
+    enabled boolean DEFAULT true NOT NULL,
+    version bigint DEFAULT 0 NOT NULL,
+    updated_by uuid,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT platform_developer_mode_settings_singleton_check CHECK (singleton),
+    CONSTRAINT platform_developer_mode_settings_version_check CHECK ((version >= 0))
+);
+
+
+--
+-- Name: platform_dingtalk_registrations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_dingtalk_registrations (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    agent_id uuid NOT NULL,
+    actor_id uuid NOT NULL,
+    operation_key text NOT NULL,
+    state text NOT NULL,
+    version bigint DEFAULT 1 NOT NULL,
+    record jsonb NOT NULL,
+    device_ciphertext bytea,
+    secret_ciphertext bytea,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT platform_dingtalk_registrations_operation_key_check CHECK (((length(operation_key) >= 1) AND (length(operation_key) <= 128))),
+    CONSTRAINT platform_dingtalk_registrations_state_check CHECK ((state = ANY (ARRAY['starting'::text, 'awaiting_confirmation'::text, 'polling'::text, 'ready'::text, 'consumed'::text, 'cancelled'::text, 'expired'::text, 'failed'::text, 'interrupted'::text])))
+);
+
+
+--
+-- Name: platform_email_challenges; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_email_challenges (
+    id uuid NOT NULL,
+    email text NOT NULL,
+    purpose text NOT NULL,
+    code_hash text NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    consumed_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    sent_at timestamp with time zone,
+    send_retry_at timestamp with time zone,
+    CONSTRAINT platform_email_challenges_attempts_check CHECK ((attempts >= 0)),
+    CONSTRAINT platform_email_challenges_purpose_check CHECK ((purpose = ANY (ARRAY['register'::text, 'login'::text, 'reset_password'::text, 'verify_login'::text])))
+);
+
+
+--
+-- Name: platform_feishu_permission_checks; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_feishu_permission_checks (
+    binding_id uuid NOT NULL,
+    connection_generation bigint NOT NULL,
+    diagnostics jsonb,
+    next_check_at timestamp with time zone DEFAULT now() NOT NULL,
+    lease_token uuid,
+    lease_until timestamp with time zone,
+    availability_status text DEFAULT ''::text NOT NULL,
+    availability_requested_by uuid,
+    CONSTRAINT platform_feishu_permission_checks_availability_status_check CHECK ((availability_status = ANY (ARRAY[''::text, 'waiting_permission'::text, 'applying'::text, 'applied'::text, 'failed'::text, 'uncertain'::text])))
+);
+
+
+--
+-- Name: platform_feishu_registrations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_feishu_registrations (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    agent_id uuid NOT NULL,
+    actor_id uuid NOT NULL,
+    operation_key text NOT NULL,
+    state text NOT NULL,
+    version bigint DEFAULT 1 NOT NULL,
+    record jsonb NOT NULL,
+    device_ciphertext bytea,
+    secret_ciphertext bytea,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT platform_feishu_registrations_operation_key_check CHECK (((length(operation_key) >= 1) AND (length(operation_key) <= 128))),
+    CONSTRAINT platform_feishu_registrations_state_check CHECK ((state = ANY (ARRAY['starting'::text, 'awaiting_confirmation'::text, 'polling'::text, 'credentials_saved'::text, 'checking'::text, 'needs_attention'::text, 'connected'::text, 'cancelled'::text, 'expired'::text, 'denied'::text, 'failed'::text, 'interrupted'::text])))
+);
+
+
+--
+-- Name: platform_group_sharing_edges; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_group_sharing_edges (
+    policy_id uuid NOT NULL,
+    ordinal integer NOT NULL,
+    source_ref jsonb NOT NULL,
+    target_ref jsonb NOT NULL,
+    CONSTRAINT platform_group_sharing_edges_ordinal_check CHECK (((ordinal >= 0) AND (ordinal < 400))),
+    CONSTRAINT platform_group_sharing_edges_source_ref_check CHECK (((jsonb_typeof(source_ref) = 'object'::text) AND ((source_ref ->> 'kind'::text) = 'group'::text))),
+    CONSTRAINT platform_group_sharing_edges_target_ref_check CHECK (((jsonb_typeof(target_ref) = 'object'::text) AND ((target_ref ->> 'kind'::text) = ANY (ARRAY['group'::text, 'user'::text]))))
+);
+
+
+--
+-- Name: platform_group_sharing_policies; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_group_sharing_policies (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    agent_id uuid NOT NULL,
+    name text NOT NULL,
+    mode text NOT NULL,
+    enabled boolean NOT NULL,
+    version bigint DEFAULT 1 NOT NULL,
+    sources jsonb NOT NULL,
+    targets jsonb NOT NULL,
+    created_by uuid NOT NULL,
+    updated_by uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT platform_group_sharing_policies_check CHECK ((((mode = 'directed'::text) AND (jsonb_array_length(targets) > 0)) OR ((mode = 'mutual'::text) AND (jsonb_array_length(sources) > 1) AND (jsonb_array_length(targets) = 0)))),
+    CONSTRAINT platform_group_sharing_policies_mode_check CHECK ((mode = ANY (ARRAY['directed'::text, 'mutual'::text]))),
+    CONSTRAINT platform_group_sharing_policies_name_check CHECK (((length(name) >= 1) AND (length(name) <= 100))),
+    CONSTRAINT platform_group_sharing_policies_sources_check CHECK (((jsonb_typeof(sources) = 'array'::text) AND ((jsonb_array_length(sources) >= 1) AND (jsonb_array_length(sources) <= 20)))),
+    CONSTRAINT platform_group_sharing_policies_targets_check CHECK (((jsonb_typeof(targets) = 'array'::text) AND (jsonb_array_length(targets) <= 20))),
+    CONSTRAINT platform_group_sharing_policies_version_check CHECK ((version > 0))
+);
+
+
+--
+-- Name: platform_group_sharing_policy_events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_group_sharing_policy_events (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    agent_id uuid NOT NULL,
+    policy_id uuid NOT NULL,
+    actor_id uuid NOT NULL,
+    action text NOT NULL,
+    version bigint NOT NULL,
+    snapshot jsonb NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT platform_group_sharing_policy_events_action_check CHECK ((action = ANY (ARRAY['created'::text, 'updated'::text, 'deleted'::text]))),
+    CONSTRAINT platform_group_sharing_policy_events_snapshot_check CHECK ((jsonb_typeof(snapshot) = 'object'::text)),
+    CONSTRAINT platform_group_sharing_policy_events_version_check CHECK ((version > 0))
+);
+
+
+--
+-- Name: platform_image_generation_config_versions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_image_generation_config_versions (
+    plugin_id uuid NOT NULL,
+    version bigint NOT NULL,
+    provider text NOT NULL,
+    base_url text NOT NULL,
+    upstream_model_id text NOT NULL,
+    credential_ciphertext bytea NOT NULL,
+    unit_price_units bigint NOT NULL,
+    supported_sizes jsonb NOT NULL,
+    max_concurrent_generations integer NOT NULL,
+    workspace_daily_image_limit integer NOT NULL,
+    timeout_seconds integer NOT NULL,
+    validated_at timestamp with time zone NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    created_by uuid NOT NULL,
+    edit_validated_at timestamp with time zone,
+    edit_enabled boolean DEFAULT false NOT NULL,
+    CONSTRAINT platform_image_generation_con_workspace_daily_image_limit_check CHECK ((workspace_daily_image_limit > 0)),
+    CONSTRAINT platform_image_generation_conf_max_concurrent_generations_check CHECK ((max_concurrent_generations > 0)),
+    CONSTRAINT platform_image_generation_config_version_unit_price_units_check CHECK ((unit_price_units > 0)),
+    CONSTRAINT platform_image_generation_config_versions_check CHECK (((NOT edit_enabled) OR (edit_validated_at IS NOT NULL))),
+    CONSTRAINT platform_image_generation_config_versions_timeout_seconds_check CHECK (((timeout_seconds >= 1) AND (timeout_seconds <= 300))),
+    CONSTRAINT platform_image_generation_config_versions_version_check CHECK ((version > 0))
+);
+
+
+--
+-- Name: platform_image_generation_inputs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_image_generation_inputs (
+    generation_id uuid NOT NULL,
+    source_kind text NOT NULL,
+    source_id text NOT NULL,
+    asset_version text NOT NULL,
+    mime_type text NOT NULL,
+    size_bytes bigint NOT NULL,
+    width integer NOT NULL,
+    height integer NOT NULL,
+    CONSTRAINT platform_image_generation_inputs_asset_version_check CHECK ((asset_version ~ '^[a-f0-9]{64}$'::text)),
+    CONSTRAINT platform_image_generation_inputs_height_check CHECK ((height > 0)),
+    CONSTRAINT platform_image_generation_inputs_mime_type_check CHECK ((mime_type = 'image/png'::text)),
+    CONSTRAINT platform_image_generation_inputs_size_bytes_check CHECK ((size_bytes > 0)),
+    CONSTRAINT platform_image_generation_inputs_source_kind_check CHECK ((source_kind = ANY (ARRAY['attachment'::text, 'artifact'::text, 'work_file'::text]))),
+    CONSTRAINT platform_image_generation_inputs_width_check CHECK ((width > 0))
+);
+
+
+--
+-- Name: platform_image_generations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_image_generations (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    agent_id uuid NOT NULL,
+    payer_account_id uuid NOT NULL,
+    task_id uuid,
+    session_id uuid NOT NULL,
+    input_id uuid NOT NULL,
+    turn_id uuid NOT NULL,
+    request_key text NOT NULL,
+    request_fingerprint bytea NOT NULL,
+    plugin_id uuid NOT NULL,
+    plugin_version_id uuid NOT NULL,
+    config_version bigint NOT NULL,
+    unit_price_units bigint NOT NULL,
+    aspect_ratio text NOT NULL,
+    quota_date date DEFAULT ((now() AT TIME ZONE 'UTC'::text))::date NOT NULL,
+    generation_status text NOT NULL,
+    billing_status text NOT NULL,
+    image_count smallint,
+    upstream_request_id text,
+    error_code text,
+    started_at timestamp with time zone DEFAULT now() NOT NULL,
+    dispatched_at timestamp with time zone,
+    deadline_at timestamp with time zone NOT NULL,
+    finished_at timestamp with time zone,
+    asset_version text,
+    output_path text,
+    mime_type text,
+    size_bytes bigint,
+    width integer,
+    height integer,
+    settled_at timestamp with time zone,
+    resolved_by uuid,
+    resolution_reason text,
+    resolved_at timestamp with time zone,
+    operation text DEFAULT 'generate'::text NOT NULL,
+    CONSTRAINT platform_image_generations_billing_status_check CHECK ((billing_status = ANY (ARRAY['pending'::text, 'settled'::text, 'no_charge'::text]))),
+    CONSTRAINT platform_image_generations_check CHECK ((((generation_status = 'ready'::text) AND (NOT (image_count IS DISTINCT FROM 1)) AND (asset_version IS NOT NULL) AND (output_path IS NOT NULL) AND (COALESCE(width, 0) > 0) AND (COALESCE(height, 0) > 0) AND (COALESCE(size_bytes, (0)::bigint) > 0) AND (NOT (mime_type IS DISTINCT FROM 'image/png'::text)) AND (billing_status = ANY (ARRAY['pending'::text, 'settled'::text]))) OR ((generation_status = 'failed'::text) AND (NOT (image_count IS DISTINCT FROM 0)) AND (billing_status = 'no_charge'::text)) OR ((generation_status = ANY (ARRAY['admitted'::text, 'dispatched'::text, 'pending_review'::text])) AND (image_count IS NULL) AND (billing_status = 'pending'::text)))),
+    CONSTRAINT platform_image_generations_check1 CHECK (((billing_status = 'settled'::text) = (settled_at IS NOT NULL))),
+    CONSTRAINT platform_image_generations_generation_status_check CHECK ((generation_status = ANY (ARRAY['admitted'::text, 'dispatched'::text, 'pending_review'::text, 'ready'::text, 'failed'::text]))),
+    CONSTRAINT platform_image_generations_operation_check CHECK ((operation = ANY (ARRAY['generate'::text, 'edit'::text]))),
+    CONSTRAINT platform_image_generations_unit_price_units_check CHECK ((unit_price_units > 0))
+);
+
+
+--
+-- Name: platform_invitation_deliveries; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_invitation_deliveries (
+    invitation_id uuid NOT NULL,
+    ciphertext bytea NOT NULL,
+    status text DEFAULT 'pending'::text NOT NULL,
+    claim_id uuid,
+    lease_until timestamp with time zone,
+    attempts integer DEFAULT 0 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT platform_invitation_deliveries_attempts_check CHECK ((attempts >= 0)),
+    CONSTRAINT platform_invitation_deliveries_check CHECK ((((status = 'sending'::text) AND (claim_id IS NOT NULL) AND (lease_until IS NOT NULL)) OR ((status <> 'sending'::text) AND (claim_id IS NULL) AND (lease_until IS NULL)))),
+    CONSTRAINT platform_invitation_deliveries_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'sending'::text, 'sent'::text, 'failed'::text, 'unknown'::text, 'cancelled'::text])))
+);
+
+
+--
+-- Name: platform_invitation_redemptions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_invitation_redemptions (
+    invitation_id uuid NOT NULL,
+    account_id uuid NOT NULL,
+    redeemed_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: platform_invitations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_invitations (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    inviter_id uuid NOT NULL,
+    email text,
+    role text NOT NULL,
+    token_hash text NOT NULL,
+    status text DEFAULT 'pending'::text NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    kind text DEFAULT 'email'::text NOT NULL,
+    shared_token_hash text,
+    CONSTRAINT platform_invitation_recipient CHECK ((((kind = 'email'::text) AND (email IS NOT NULL)) OR ((kind = 'link'::text) AND (email IS NULL) AND (role = 'member'::text)))),
+    CONSTRAINT platform_invitations_check CHECK (((shared_token_hash IS NULL) OR ((kind = 'email'::text) AND (length(shared_token_hash) = 64)))),
+    CONSTRAINT platform_invitations_kind_check CHECK ((kind = ANY (ARRAY['email'::text, 'link'::text]))),
+    CONSTRAINT platform_invitations_role_check CHECK ((role = ANY (ARRAY['admin'::text, 'member'::text]))),
+    CONSTRAINT platform_invitations_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'accepted'::text, 'revoked'::text])))
+);
+
+
+--
+-- Name: platform_landing_page_settings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_landing_page_settings (
+    singleton boolean NOT NULL,
+    version bigint NOT NULL,
+    enabled boolean DEFAULT false NOT NULL,
+    path_suffix text DEFAULT ''::text NOT NULL,
+    html text DEFAULT ''::text NOT NULL,
+    updated_by uuid,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    serve_at_root boolean DEFAULT false NOT NULL,
+    CONSTRAINT platform_landing_page_settings_check CHECK (((NOT enabled) OR ((path_suffix <> ''::text) AND (html <> ''::text)))),
+    CONSTRAINT platform_landing_page_settings_html_check CHECK ((octet_length(html) <= 2097152)),
+    CONSTRAINT platform_landing_page_settings_path_suffix_check CHECK ((length(path_suffix) <= 128)),
+    CONSTRAINT platform_landing_page_settings_singleton_check CHECK (singleton),
+    CONSTRAINT platform_landing_page_settings_version_check CHECK ((version > 0))
+);
+
+
+--
+-- Name: platform_local_first_run; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_local_first_run (
+    singleton boolean DEFAULT true NOT NULL,
+    account_id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    login_hash text,
+    login_expires_at timestamp with time zone NOT NULL,
+    model_id text DEFAULT ''::text NOT NULL,
+    choice text DEFAULT 'pending'::text NOT NULL,
+    CONSTRAINT platform_local_first_run_choice_check CHECK ((choice = ANY (ARRAY['pending'::text, 'declined'::text, 'unavailable'::text, 'bound'::text]))),
+    CONSTRAINT platform_local_first_run_login_hash_check CHECK (((login_hash IS NULL) OR (length(login_hash) = 64))),
+    CONSTRAINT platform_local_first_run_singleton_check CHECK (singleton)
+);
+
+
+--
+-- Name: platform_mail_settings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_mail_settings (
+    singleton boolean NOT NULL,
+    version bigint NOT NULL,
+    enabled boolean NOT NULL,
+    verification_required boolean NOT NULL,
+    address text NOT NULL,
+    host text NOT NULL,
+    username text NOT NULL,
+    sender text NOT NULL,
+    implicit_tls boolean NOT NULL,
+    password_ciphertext bytea,
+    updated_by uuid NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT platform_mail_settings_check CHECK (((NOT verification_required) OR enabled)),
+    CONSTRAINT platform_mail_settings_singleton_check CHECK (singleton),
+    CONSTRAINT platform_mail_settings_version_check CHECK ((version > 0))
+);
+
+
+--
+-- Name: platform_management_model_number_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE platform_management_model_number_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: platform_market_onboarding_settings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_market_onboarding_settings (
+    singleton boolean DEFAULT true NOT NULL,
+    reset_version bigint DEFAULT 0 NOT NULL,
+    reset_at timestamp with time zone,
+    updated_by uuid,
+    CONSTRAINT platform_market_onboarding_settings_check CHECK (((reset_version = 0) = (reset_at IS NULL))),
+    CONSTRAINT platform_market_onboarding_settings_reset_version_check CHECK ((reset_version >= 0)),
+    CONSTRAINT platform_market_onboarding_settings_singleton_check CHECK (singleton)
+);
+
+
+--
+-- Name: platform_mcp_network_settings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_mcp_network_settings (
+    singleton boolean DEFAULT true NOT NULL,
+    version bigint DEFAULT 1 NOT NULL,
+    private_cidrs text NOT NULL,
+    updated_by uuid,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT platform_mcp_network_settings_singleton_check CHECK (singleton),
+    CONSTRAINT platform_mcp_network_settings_version_check CHECK ((version > 0))
+);
+
+
+--
+-- Name: platform_members; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_members (
+    workspace_id uuid NOT NULL,
+    user_id uuid NOT NULL,
+    role text NOT NULL,
+    status text DEFAULT 'active'::text NOT NULL,
+    version bigint DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT platform_members_role_check CHECK ((role = ANY (ARRAY['owner'::text, 'admin'::text, 'member'::text]))),
+    CONSTRAINT platform_members_status_check CHECK ((status = ANY (ARRAY['active'::text, 'disabled'::text]))),
+    CONSTRAINT platform_members_version_check CHECK ((version > 0))
+);
+
+
+--
+-- Name: platform_model_probe_leases; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_model_probe_leases (
+    workspace_id uuid NOT NULL,
+    actor_id uuid NOT NULL,
+    claim_id uuid NOT NULL,
+    expires_at timestamp with time zone NOT NULL
+);
+
+
+--
+-- Name: platform_model_profile_versions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_model_profile_versions (
+    workspace_id uuid NOT NULL,
+    profile_id uuid NOT NULL,
+    version bigint NOT NULL,
+    name text NOT NULL,
+    description text NOT NULL,
+    protocol text NOT NULL,
+    base_url text NOT NULL,
+    model_id text NOT NULL,
+    vision_status text NOT NULL,
+    enabled boolean NOT NULL,
+    tested_at timestamp with time zone NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    codex_reasoning jsonb,
+    CONSTRAINT platform_model_profile_versions_check CHECK (((codex_reasoning IS NULL) OR ((protocol = 'codex_local'::text) AND (jsonb_typeof(codex_reasoning) = 'object'::text)))),
+    CONSTRAINT platform_model_profile_versions_codex_check CHECK (((protocol <> 'codex_local'::text) OR (base_url = ''::text))),
+    CONSTRAINT platform_model_profile_versions_protocol_check CHECK ((protocol = ANY (ARRAY['chat_completions'::text, 'openai_responses'::text, 'anthropic_messages'::text, 'codex_local'::text]))),
+    CONSTRAINT platform_model_profile_versions_version_check CHECK ((version > 0)),
+    CONSTRAINT platform_model_profile_versions_vision_status_check CHECK ((vision_status = ANY (ARRAY['passed'::text, 'unsupported'::text, 'unknown'::text])))
+);
+
+
+--
+-- Name: platform_model_profiles; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_model_profiles (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    name text NOT NULL,
+    description text DEFAULT ''::text NOT NULL,
+    protocol text NOT NULL,
+    base_url text NOT NULL,
+    model_id text NOT NULL,
+    version bigint NOT NULL,
+    has_key boolean NOT NULL,
+    validated boolean NOT NULL,
+    credential bytea NOT NULL,
+    credential_revision bigint NOT NULL,
+    vision_status text NOT NULL,
+    enabled boolean DEFAULT true NOT NULL,
+    is_default boolean DEFAULT false NOT NULL,
+    tested_at timestamp with time zone NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    management_number bigint DEFAULT nextval('platform_management_model_number_seq'::regclass) NOT NULL,
+    codex_reasoning jsonb,
+    CONSTRAINT platform_model_profiles_base_url_check CHECK ((((protocol = 'codex_local'::text) AND (base_url = ''::text) AND (NOT has_key) AND (octet_length(credential) = 0) AND (NOT is_default)) OR ((protocol <> 'codex_local'::text) AND ((length(base_url) >= 1) AND (length(base_url) <= 2048))))),
+    CONSTRAINT platform_model_profiles_check CHECK (((NOT is_default) OR enabled)),
+    CONSTRAINT platform_model_profiles_check1 CHECK (((NOT enabled) OR validated)),
+    CONSTRAINT platform_model_profiles_check2 CHECK (((codex_reasoning IS NULL) OR ((protocol = 'codex_local'::text) AND (jsonb_typeof(codex_reasoning) = 'object'::text)))),
+    CONSTRAINT platform_model_profiles_credential_revision_check CHECK ((credential_revision > 0)),
+    CONSTRAINT platform_model_profiles_description_check CHECK ((length(description) <= 2000)),
+    CONSTRAINT platform_model_profiles_model_id_check CHECK (((length(model_id) >= 1) AND (length(model_id) <= 256))),
+    CONSTRAINT platform_model_profiles_name_check CHECK (((length(name) >= 1) AND (length(name) <= 100))),
+    CONSTRAINT platform_model_profiles_protocol_check CHECK ((protocol = ANY (ARRAY['chat_completions'::text, 'openai_responses'::text, 'anthropic_messages'::text, 'codex_local'::text]))),
+    CONSTRAINT platform_model_profiles_version_check CHECK ((version > 0)),
+    CONSTRAINT platform_model_profiles_vision_status_check CHECK ((vision_status = ANY (ARRAY['passed'::text, 'unsupported'::text, 'unknown'::text])))
+);
+
+
+--
+-- Name: platform_model_test_receipts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_model_test_receipts (
+    workspace_id uuid NOT NULL,
+    token_hash text NOT NULL,
+    actor_id uuid NOT NULL,
+    profile_id uuid,
+    profile_version bigint NOT NULL,
+    fingerprint text NOT NULL,
+    tested_at timestamp with time zone NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    result jsonb NOT NULL,
+    used_profile_id uuid,
+    CONSTRAINT platform_model_test_receipts_check CHECK ((((profile_id IS NULL) AND (profile_version = 0)) OR ((profile_id IS NOT NULL) AND (profile_version > 0)))),
+    CONSTRAINT platform_model_test_receipts_check1 CHECK ((expires_at > tested_at)),
+    CONSTRAINT platform_model_test_receipts_fingerprint_check CHECK ((length(fingerprint) = 64)),
+    CONSTRAINT platform_model_test_receipts_profile_version_check CHECK ((profile_version >= 0)),
+    CONSTRAINT platform_model_test_receipts_token_hash_check CHECK ((length(token_hash) = 64))
+);
+
+
+--
+-- Name: platform_model_usage; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_model_usage (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    agent_id uuid NOT NULL,
+    payer_account_id uuid NOT NULL,
+    model_id uuid NOT NULL,
+    price_snapshot jsonb NOT NULL,
+    input_tokens bigint,
+    output_tokens bigint,
+    cache_read_tokens bigint,
+    cache_write_tokens bigint,
+    status text NOT NULL,
+    upstream_request_id text,
+    error_code text,
+    resolution_reason text,
+    resolved_by uuid,
+    started_at timestamp with time zone DEFAULT now() NOT NULL,
+    deadline_at timestamp with time zone NOT NULL,
+    finished_at timestamp with time zone,
+    settled_at timestamp with time zone,
+    CONSTRAINT platform_model_usage_cache_read_tokens_check CHECK ((cache_read_tokens >= 0)),
+    CONSTRAINT platform_model_usage_cache_write_tokens_check CHECK ((cache_write_tokens >= 0)),
+    CONSTRAINT platform_model_usage_check CHECK (((status <> ALL (ARRAY['usage_recorded'::text, 'settled'::text])) OR (num_nonnulls(input_tokens, output_tokens, cache_read_tokens, cache_write_tokens) = 4))),
+    CONSTRAINT platform_model_usage_check1 CHECK (((status = 'settled'::text) = (settled_at IS NOT NULL))),
+    CONSTRAINT platform_model_usage_input_tokens_check CHECK ((input_tokens >= 0)),
+    CONSTRAINT platform_model_usage_output_tokens_check CHECK ((output_tokens >= 0)),
+    CONSTRAINT platform_model_usage_status_check CHECK ((status = ANY (ARRAY['running'::text, 'usage_recorded'::text, 'settled'::text, 'pending_review'::text, 'no_charge'::text])))
+);
+
+
+--
+-- Name: platform_oauth_app_configs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_oauth_app_configs (
+    provider text NOT NULL,
+    purpose text NOT NULL,
+    version bigint NOT NULL,
+    enabled boolean NOT NULL,
+    client_id text NOT NULL,
+    client_secret bytea NOT NULL,
+    legacy_grant_pin text NOT NULL,
+    updated_by uuid,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT platform_oauth_app_configs_check CHECK (((provider = 'github'::text) AND (purpose = 'plugin'::text))),
+    CONSTRAINT platform_oauth_app_configs_check1 CHECK (((NOT enabled) OR ((client_id <> ''::text) AND (octet_length(client_secret) > 0)))),
+    CONSTRAINT platform_oauth_app_configs_client_id_check CHECK ((length(client_id) <= 256)),
+    CONSTRAINT platform_oauth_app_configs_legacy_grant_pin_check CHECK (((legacy_grant_pin = ''::text) OR (legacy_grant_pin ~ '^[0-9a-f]{64}$'::text))),
+    CONSTRAINT platform_oauth_app_configs_version_check CHECK ((version > 0))
+);
+
+
+--
+-- Name: platform_plugin_authorizations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_plugin_authorizations (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    plugin_id uuid NOT NULL,
+    agent_id uuid,
+    definition_version_id uuid NOT NULL,
+    auth_target jsonb NOT NULL,
+    name text NOT NULL,
+    auth_method text NOT NULL,
+    version bigint NOT NULL,
+    credential_revision bigint NOT NULL,
+    enabled boolean NOT NULL,
+    validated boolean NOT NULL,
+    credential bytea NOT NULL,
+    granted_scopes text NOT NULL,
+    external_account text NOT NULL,
+    oauth_app_pin text DEFAULT ''::text NOT NULL,
+    expires_at timestamp with time zone,
+    CONSTRAINT platform_plugin_authorizations_auth_method_check CHECK ((auth_method = ANY (ARRAY['bearer'::text, 'api_key'::text, 'oauth'::text]))),
+    CONSTRAINT platform_plugin_authorizations_auth_target_check CHECK ((jsonb_typeof(auth_target) = 'object'::text)),
+    CONSTRAINT platform_plugin_authorizations_credential_revision_check CHECK ((credential_revision > 0)),
+    CONSTRAINT platform_plugin_authorizations_version_check CHECK ((version > 0))
+);
+
+
+--
+-- Name: platform_plugin_connections; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_plugin_connections (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    agent_id uuid,
+    plugin_id uuid NOT NULL,
+    plugin_version_id uuid NOT NULL,
+    name text NOT NULL,
+    version bigint NOT NULL,
+    enabled boolean NOT NULL,
+    validated boolean NOT NULL,
+    tools jsonb DEFAULT '[]'::jsonb NOT NULL,
+    credential bytea NOT NULL,
+    validated_at timestamp with time zone NOT NULL,
+    owner_type text GENERATED ALWAYS AS (
+CASE
+    WHEN (agent_id IS NULL) THEN 'workspace'::text
+    ELSE 'agent'::text
+END) STORED,
+    credential_revision bigint DEFAULT 1 NOT NULL,
+    granted_scopes text DEFAULT ''::text NOT NULL,
+    expires_at timestamp with time zone,
+    external_account text DEFAULT ''::text NOT NULL,
+    auth_method text NOT NULL,
+    authorization_id uuid,
+    default_connection boolean DEFAULT true NOT NULL,
+    CONSTRAINT platform_employee_plugin_accounts_version_check CHECK ((version > 0)),
+    CONSTRAINT platform_plugin_connections_auth_method_check CHECK ((auth_method = ANY (ARRAY['none'::text, 'bearer'::text, 'api_key'::text, 'oauth'::text]))),
+    CONSTRAINT plugin_connection_no_inline_secret CHECK ((octet_length(credential) = 0))
+);
+
+
+--
+-- Name: platform_plugin_effective_connections; Type: VIEW; Schema: public; Owner: -
+--
+
+CREATE VIEW platform_plugin_effective_connections AS
+ SELECT c.id,
+    c.workspace_id,
+    c.agent_id,
+    c.plugin_id,
+    c.plugin_version_id,
+    COALESCE(a.name, c.name) AS name,
+    COALESCE(a.version, c.version) AS version,
+    (COALESCE(a.enabled, true) AND c.enabled) AS enabled,
+    (COALESCE(a.validated, true) AND c.validated) AS validated,
+        CASE
+            WHEN COALESCE(a.enabled, c.enabled) THEN c.tools
+            ELSE '[]'::jsonb
+        END AS tools,
+    COALESCE(a.credential, c.credential) AS credential,
+    c.validated_at,
+    c.owner_type,
+    COALESCE(a.credential_revision, c.credential_revision) AS credential_revision,
+    COALESCE(a.granted_scopes, c.granted_scopes) AS granted_scopes,
+        CASE
+            WHEN (a.id IS NOT NULL) THEN a.expires_at
+            ELSE c.expires_at
+        END AS expires_at,
+    COALESCE(a.external_account, c.external_account) AS external_account,
+    COALESCE(a.auth_method, c.auth_method) AS auth_method,
+    c.authorization_id,
+    COALESCE(a.definition_version_id, c.plugin_version_id) AS credential_version_id,
+    c.default_connection,
+    COALESCE(a.oauth_app_pin, ''::text) AS oauth_app_pin,
+    a.auth_target
+   FROM (platform_plugin_connections c
+     LEFT JOIN platform_plugin_authorizations a ON (((a.id = c.authorization_id) AND (a.workspace_id = c.workspace_id) AND (a.plugin_id = c.plugin_id) AND (NOT (a.agent_id IS DISTINCT FROM c.agent_id)))))
+  WHERE ((c.authorization_id IS NULL) OR (a.id IS NOT NULL));
+
+
+--
+-- Name: platform_plugin_oauth_attempts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_plugin_oauth_attempts (
+    state_hash text NOT NULL,
+    workspace_id uuid NOT NULL,
+    actor_id uuid NOT NULL,
+    session_hash text NOT NULL,
+    agent_id uuid,
+    plugin_id uuid NOT NULL,
+    plugin_version_id uuid NOT NULL,
+    account_version bigint NOT NULL,
+    source_revision bigint NOT NULL,
+    name text NOT NULL,
+    issuer text NOT NULL,
+    verifier bytea NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    tenant_client_id uuid,
+    github_app_pin text DEFAULT ''::text NOT NULL,
+    redirect_uri text DEFAULT ''::text NOT NULL,
+    authorization_id uuid,
+    create_authorization boolean DEFAULT false NOT NULL,
+    CONSTRAINT platform_plugin_oauth_attempts_github_app_pin_check CHECK (((github_app_pin = ''::text) OR (github_app_pin ~ '^[0-9a-f]{64}$'::text)))
+);
+
+
+--
+-- Name: platform_plugin_oauth_clients; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_plugin_oauth_clients (
+    id uuid NOT NULL,
+    workspace_id uuid,
+    issuer text NOT NULL,
+    client_id text NOT NULL,
+    client_secret bytea NOT NULL
+);
+
+
+--
+-- Name: platform_plugin_versions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_plugin_versions (
+    id uuid NOT NULL,
+    workspace_id uuid,
+    plugin_id uuid NOT NULL,
+    version bigint NOT NULL,
+    name text NOT NULL,
+    description text NOT NULL,
+    endpoint text NOT NULL,
+    auth_type text NOT NULL,
+    header_name text DEFAULT ''::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    oauth_client_id uuid,
+    oauth_resource text DEFAULT ''::text NOT NULL,
+    oauth_issuer text DEFAULT ''::text NOT NULL,
+    oauth_scopes text DEFAULT ''::text NOT NULL,
+    public_tools jsonb,
+    execution_kind text DEFAULT 'remote'::text NOT NULL,
+    distribution text DEFAULT 'manual'::text NOT NULL,
+    handler_key text,
+    default_tools jsonb DEFAULT '[]'::jsonb NOT NULL,
+    default_scenes jsonb DEFAULT '[]'::jsonb NOT NULL,
+    cli_definition jsonb,
+    CONSTRAINT platform_plugin_versions_auth_type_check CHECK ((auth_type = ANY (ARRAY['none'::text, 'bearer'::text, 'api_key'::text, 'oauth'::text]))),
+    CONSTRAINT platform_plugin_versions_check CHECK ((((execution_kind = 'remote'::text) AND (distribution = 'manual'::text) AND (handler_key IS NULL)) OR ((execution_kind = 'platform_managed'::text) AND (distribution = 'all_agents'::text) AND (workspace_id IS NULL) AND (handler_key IS NOT NULL)) OR ((execution_kind = 'cli'::text) AND (distribution = 'manual'::text) AND (workspace_id IS NULL) AND (handler_key IS NULL) AND (endpoint ~~ 'cli://%'::text)))),
+    CONSTRAINT platform_plugin_versions_check1 CHECK (((cli_definition IS NULL) OR ((execution_kind = 'cli'::text) AND (jsonb_typeof(cli_definition) = 'object'::text)))),
+    CONSTRAINT platform_plugin_versions_public_tools_check CHECK ((jsonb_typeof(public_tools) = 'array'::text)),
+    CONSTRAINT platform_plugin_versions_version_check CHECK ((version > 0))
+);
+
+
+--
+-- Name: platform_plugins; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_plugins (
+    id uuid NOT NULL,
+    workspace_id uuid,
+    name text NOT NULL,
+    description text DEFAULT ''::text NOT NULL,
+    enabled boolean DEFAULT true NOT NULL,
+    version bigint NOT NULL,
+    current_version_id uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    listed boolean DEFAULT true NOT NULL,
+    archived_at timestamp with time zone,
+    builtin_key text,
+    CONSTRAINT platform_plugins_check CHECK (((builtin_key IS NULL) OR (workspace_id IS NULL))),
+    CONSTRAINT platform_plugins_version_check CHECK ((version > 0))
+);
+
+
+--
+-- Name: platform_proxy_models; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_proxy_models (
+    id uuid NOT NULL,
+    name text NOT NULL,
+    protocol text NOT NULL,
+    base_url text NOT NULL,
+    upstream_model_id text NOT NULL,
+    credential_ciphertext bytea,
+    input_price_units bigint NOT NULL,
+    output_price_units bigint NOT NULL,
+    cache_read_price_units bigint,
+    cache_write_price_units bigint,
+    enabled boolean DEFAULT false NOT NULL,
+    is_default boolean DEFAULT false NOT NULL,
+    validated boolean DEFAULT false NOT NULL,
+    version bigint DEFAULT 1 NOT NULL,
+    tested_at timestamp with time zone,
+    updated_by uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    management_number bigint DEFAULT nextval('platform_management_model_number_seq'::regclass) NOT NULL,
+    CONSTRAINT platform_proxy_models_cache_read_price_units_check CHECK ((cache_read_price_units >= 0)),
+    CONSTRAINT platform_proxy_models_cache_write_price_units_check CHECK ((cache_write_price_units >= 0)),
+    CONSTRAINT platform_proxy_models_check CHECK (((NOT enabled) OR validated)),
+    CONSTRAINT platform_proxy_models_check1 CHECK (((NOT is_default) OR enabled)),
+    CONSTRAINT platform_proxy_models_input_price_units_check CHECK ((input_price_units >= 0)),
+    CONSTRAINT platform_proxy_models_output_price_units_check CHECK ((output_price_units >= 0)),
+    CONSTRAINT platform_proxy_models_protocol_check CHECK ((protocol = ANY (ARRAY['chat_completions'::text, 'openai_responses'::text, 'anthropic_messages'::text]))),
+    CONSTRAINT platform_proxy_models_version_check CHECK ((version > 0))
+);
+
+
+--
+-- Name: platform_rate_limits; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_rate_limits (
+    key text NOT NULL,
+    window_end timestamp with time zone NOT NULL,
+    count integer NOT NULL
+);
+
+
+--
+-- Name: platform_referral_attributions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_referral_attributions (
+    new_account_id uuid NOT NULL,
+    referral_code uuid NOT NULL,
+    rewards_version bigint NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    rewarded_at timestamp with time zone,
+    CONSTRAINT platform_referral_attributions_rewards_version_check CHECK ((rewards_version > 0))
+);
+
+
+--
+-- Name: platform_referral_links; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_referral_links (
+    code uuid NOT NULL,
+    inviter_account_id uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    revoked_at timestamp with time zone
+);
+
+
+--
+-- Name: platform_removed_members; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_removed_members (
+    workspace_id uuid NOT NULL,
+    account_id uuid NOT NULL,
+    removed_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: platform_sessions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_sessions (
+    token_hash text NOT NULL,
+    account_id uuid NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: platform_site_settings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_site_settings (
+    singleton boolean DEFAULT true NOT NULL,
+    version bigint DEFAULT 0 NOT NULL,
+    wechat_group_qr text DEFAULT ''::text NOT NULL,
+    contact_emails jsonb DEFAULT '[]'::jsonb NOT NULL,
+    contact_phone text DEFAULT ''::text NOT NULL,
+    icp_filing text DEFAULT ''::text NOT NULL,
+    public_security_filing text DEFAULT ''::text NOT NULL,
+    company_name text DEFAULT ''::text NOT NULL,
+    company_website text DEFAULT ''::text NOT NULL,
+    updated_by uuid,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT platform_site_settings_contact_emails_check CHECK (((jsonb_typeof(contact_emails) = 'array'::text) AND (jsonb_array_length(contact_emails) <= 3))),
+    CONSTRAINT platform_site_settings_singleton_check CHECK (singleton),
+    CONSTRAINT platform_site_settings_version_check CHECK ((version >= 0))
+);
+
+
+--
+-- Name: platform_skill_imports; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_skill_imports (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    actor_id uuid NOT NULL,
+    technical_name text NOT NULL,
+    description text NOT NULL,
+    manifest jsonb NOT NULL,
+    source jsonb NOT NULL,
+    storage_identity text NOT NULL,
+    key_prefix text NOT NULL,
+    cleaned boolean DEFAULT false NOT NULL,
+    ready boolean DEFAULT false NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    published_skill_id uuid,
+    published_version_id uuid,
+    publish_fingerprint text DEFAULT ''::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT platform_skill_imports_check CHECK (((published_skill_id IS NULL) = (published_version_id IS NULL)))
+);
+
+
+--
+-- Name: platform_skill_versions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_skill_versions (
+    id uuid NOT NULL,
+    workspace_id uuid,
+    skill_id uuid NOT NULL,
+    sequence bigint NOT NULL,
+    version_label text DEFAULT ''::text NOT NULL,
+    technical_name text NOT NULL,
+    description text NOT NULL,
+    manifest jsonb NOT NULL,
+    source jsonb NOT NULL,
+    storage_identity text NOT NULL,
+    key_prefix text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT platform_skill_versions_sequence_check CHECK ((sequence > 0)),
+    CONSTRAINT platform_skill_versions_version_label_check CHECK ((length(version_label) <= 100))
+);
+
+
+--
+-- Name: platform_skills; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_skills (
+    id uuid NOT NULL,
+    workspace_id uuid,
+    name text NOT NULL,
+    description text NOT NULL,
+    enabled boolean DEFAULT true NOT NULL,
+    version bigint NOT NULL,
+    current_version_id uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    listed boolean DEFAULT true NOT NULL,
+    archived_at timestamp with time zone,
+    builtin_key text,
+    CONSTRAINT platform_skills_check CHECK (((builtin_key IS NULL) OR (workspace_id IS NULL))),
+    CONSTRAINT platform_skills_name_check CHECK (((length(name) >= 1) AND (length(name) <= 100))),
+    CONSTRAINT platform_skills_version_check CHECK ((version > 0))
+);
+
+
+--
+-- Name: platform_task_link_settings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_task_link_settings (
+    singleton boolean NOT NULL,
+    version bigint NOT NULL,
+    origin text DEFAULT ''::text NOT NULL,
+    enabled boolean DEFAULT true NOT NULL,
+    updated_by uuid,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT platform_task_link_settings_origin_check CHECK ((length(origin) <= 270)),
+    CONSTRAINT platform_task_link_settings_singleton_check CHECK (singleton),
+    CONSTRAINT platform_task_link_settings_version_check CHECK ((version > 0))
+);
+
+
+--
+-- Name: platform_template_catalog_state; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_template_catalog_state (
+    singleton boolean NOT NULL,
+    revision bigint NOT NULL,
+    digest text NOT NULL,
+    CONSTRAINT platform_template_catalog_state_singleton_check CHECK (singleton)
+);
+
+
+--
+-- Name: platform_timezone_settings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_timezone_settings (
+    singleton boolean DEFAULT true NOT NULL,
+    timezone text NOT NULL,
+    version bigint DEFAULT 0 NOT NULL,
+    updated_by uuid,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT platform_timezone_settings_singleton_check CHECK (singleton),
+    CONSTRAINT platform_timezone_settings_timezone_check CHECK (((length(timezone) >= 1) AND (length(timezone) <= 128))),
+    CONSTRAINT platform_timezone_settings_version_check CHECK ((version >= 0))
+);
+
+
+--
+-- Name: platform_video_generation_configs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_video_generation_configs (
+    plugin_id uuid NOT NULL,
+    version bigint NOT NULL,
+    base_url text NOT NULL,
+    upstream_model_id text NOT NULL,
+    credential_ciphertext bytea NOT NULL,
+    unit_price_units bigint NOT NULL,
+    max_concurrent_generations integer NOT NULL,
+    workspace_daily_seconds integer NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    created_by uuid NOT NULL,
+    CONSTRAINT platform_video_generation_conf_max_concurrent_generations_check CHECK ((max_concurrent_generations > 0)),
+    CONSTRAINT platform_video_generation_configs_unit_price_units_check CHECK (((unit_price_units >= 1) AND (unit_price_units <= '614891469123651720'::bigint))),
+    CONSTRAINT platform_video_generation_configs_version_check CHECK ((version > 0)),
+    CONSTRAINT platform_video_generation_configs_workspace_daily_seconds_check CHECK ((workspace_daily_seconds > 0))
+);
+
+
+--
+-- Name: platform_video_generations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_video_generations (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    agent_id uuid NOT NULL,
+    payer_account_id uuid NOT NULL,
+    task_id uuid,
+    session_id uuid NOT NULL,
+    input_id uuid NOT NULL,
+    stop_revision bigint NOT NULL,
+    request_key text NOT NULL,
+    request_fingerprint bytea NOT NULL,
+    plugin_id uuid NOT NULL,
+    config_version bigint NOT NULL,
+    unit_price_units bigint NOT NULL,
+    seconds integer NOT NULL,
+    aspect_ratio text NOT NULL,
+    quota_date date DEFAULT ((now() AT TIME ZONE 'UTC'::text))::date NOT NULL,
+    status text NOT NULL,
+    upstream_id text,
+    started_at timestamp with time zone DEFAULT now() NOT NULL,
+    next_check_at timestamp with time zone DEFAULT now() NOT NULL,
+    check_token uuid,
+    billing_status text DEFAULT 'pending'::text NOT NULL,
+    reviewed_by uuid,
+    review_reason text,
+    reviewed_at timestamp with time zone,
+    asset_version text,
+    error_code text,
+    notified boolean DEFAULT false NOT NULL,
+    card_task_id uuid,
+    card_edition integer,
+    cli_wait boolean DEFAULT false NOT NULL,
+    CONSTRAINT platform_video_generations_billing_status_check CHECK ((billing_status = ANY (ARRAY['pending'::text, 'settled'::text, 'no_charge'::text]))),
+    CONSTRAINT platform_video_generations_check CHECK (((status = 'ready'::text) = (asset_version IS NOT NULL))),
+    CONSTRAINT platform_video_generations_check1 CHECK (((status = 'failed'::text) = (billing_status = 'no_charge'::text))),
+    CONSTRAINT platform_video_generations_check2 CHECK (((billing_status <> 'settled'::text) OR (status = 'ready'::text))),
+    CONSTRAINT platform_video_generations_seconds_check CHECK (((seconds >= 1) AND (seconds <= 15))),
+    CONSTRAINT platform_video_generations_status_check CHECK ((status = ANY (ARRAY['submitting'::text, 'queued'::text, 'in_progress'::text, 'saving'::text, 'pending_review'::text, 'ready'::text, 'failed'::text]))),
+    CONSTRAINT platform_video_generations_unit_price_units_check CHECK (((unit_price_units >= 1) AND (unit_price_units <= '614891469123651720'::bigint)))
+);
+
+
+--
+-- Name: platform_web_group_agents; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_web_group_agents (
+    group_id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    agent_id uuid NOT NULL,
+    status text NOT NULL,
+    admission_epoch bigint DEFAULT 1 NOT NULL,
+    CONSTRAINT platform_web_group_agents_status_check CHECK ((status = ANY (ARRAY['active'::text, 'removed'::text])))
+);
+
+
+--
+-- Name: platform_web_group_members; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_web_group_members (
+    group_id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    user_id uuid NOT NULL,
+    role text NOT NULL,
+    status text NOT NULL,
+    admission_epoch bigint DEFAULT 1 NOT NULL,
+    CONSTRAINT platform_web_group_members_role_check CHECK ((role = ANY (ARRAY['owner'::text, 'admin'::text, 'member'::text]))),
+    CONSTRAINT platform_web_group_members_status_check CHECK ((status = ANY (ARRAY['active'::text, 'removed'::text])))
+);
+
+
+--
+-- Name: platform_web_groups; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_web_groups (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    title text NOT NULL,
+    status text DEFAULT 'active'::text NOT NULL,
+    version bigint DEFAULT 1 NOT NULL,
+    admission_epoch bigint DEFAULT 1 NOT NULL,
+    created_by uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT platform_web_groups_status_check CHECK ((status = ANY (ARRAY['active'::text, 'archived'::text]))),
+    CONSTRAINT platform_web_groups_title_check CHECK (((length(title) >= 1) AND (length(title) <= 200)))
+);
+
+
+--
+-- Name: platform_wechat_draft_settings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_wechat_draft_settings (
+    singleton boolean DEFAULT true NOT NULL,
+    version bigint NOT NULL,
+    egress_ip text NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_by uuid,
+    CONSTRAINT platform_wechat_draft_settings_egress_ip_check CHECK ((length(egress_ip) <= 15)),
+    CONSTRAINT platform_wechat_draft_settings_singleton_check CHECK (singleton),
+    CONSTRAINT platform_wechat_draft_settings_version_check CHECK ((version > 0))
+);
+
+
+--
+-- Name: platform_wechat_employee_accounts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_wechat_employee_accounts (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    agent_id uuid NOT NULL,
+    app_id text NOT NULL,
+    name text NOT NULL,
+    plugin_version_id uuid NOT NULL,
+    credential bytea NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT platform_wechat_employee_accounts_app_id_check CHECK ((app_id ~ '^wx[0-9a-f]{16}$'::text)),
+    CONSTRAINT platform_wechat_employee_accounts_name_check CHECK (((char_length(name) >= 1) AND (char_length(name) <= 100)))
+);
+
+
+--
+-- Name: platform_wechat_package_bindings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_wechat_package_bindings (
+    workspace_id uuid NOT NULL,
+    agent_id uuid NOT NULL,
+    package_id uuid NOT NULL,
+    binding_id uuid NOT NULL
+);
+
+
+--
+-- Name: platform_wecom_contacts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_wecom_contacts (
+    binding_id uuid NOT NULL,
+    identity_epoch bigint NOT NULL,
+    connection_generation bigint NOT NULL,
+    search_user_id text NOT NULL,
+    display_name text NOT NULL,
+    department_paths jsonb DEFAULT '[]'::jsonb NOT NULL,
+    expires_at timestamp with time zone NOT NULL
+);
+
+
+--
+-- Name: platform_wecom_control_events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_wecom_control_events (
+    binding_id uuid NOT NULL,
+    identity_epoch bigint NOT NULL,
+    provider_event_id text NOT NULL,
+    provider_message_id text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: platform_wecom_group_refresh_jobs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_wecom_group_refresh_jobs (
+    id uuid NOT NULL,
+    binding_id uuid NOT NULL,
+    requested_by uuid,
+    connection_generation bigint NOT NULL,
+    config_revision bigint NOT NULL,
+    identity_epoch bigint NOT NULL,
+    external_tenant_id text NOT NULL,
+    status text DEFAULT 'pending'::text NOT NULL,
+    error_code text,
+    lease_token uuid,
+    lease_until timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    deadline timestamp with time zone DEFAULT (now() + '00:03:00'::interval) NOT NULL,
+    CONSTRAINT platform_wecom_group_refresh_jobs_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'leased'::text, 'completed'::text, 'failed'::text])))
+);
+
+
+--
+-- Name: platform_wecom_identity_mappings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_wecom_identity_mappings (
+    binding_id uuid NOT NULL,
+    identity_epoch bigint NOT NULL,
+    connection_generation bigint NOT NULL,
+    search_user_id text NOT NULL,
+    callback_user_id text NOT NULL,
+    verification_id uuid NOT NULL,
+    verified_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: platform_wecom_verification_attempts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_wecom_verification_attempts (
+    binding_id uuid NOT NULL,
+    sender_id text NOT NULL,
+    window_start timestamp with time zone NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL
+);
+
+
+--
+-- Name: platform_wecom_verifications; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_wecom_verifications (
+    id uuid NOT NULL,
+    binding_id uuid NOT NULL,
+    identity_epoch bigint NOT NULL,
+    connection_generation bigint NOT NULL,
+    search_user_id text NOT NULL,
+    created_by uuid NOT NULL,
+    code_hash text NOT NULL,
+    code_ciphertext bytea NOT NULL,
+    status text NOT NULL,
+    callback_user_id text DEFAULT ''::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    completed_at timestamp with time zone,
+    CONSTRAINT platform_wecom_verifications_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'verified'::text, 'cancelled'::text, 'expired'::text, 'conflict'::text])))
+);
+
+
+--
+-- Name: platform_work_receivers; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_work_receivers (
+    agent_id uuid NOT NULL,
+    version bigint NOT NULL,
+    scope jsonb NOT NULL,
+    CONSTRAINT platform_work_receivers_version_check CHECK ((version > 0))
+);
+
+
+--
+-- Name: platform_workspace_mcp_events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_workspace_mcp_events (
+    id bigint NOT NULL,
+    workspace_id uuid NOT NULL,
+    actor_id uuid NOT NULL,
+    version bigint NOT NULL,
+    action text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: platform_workspace_mcp_events_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+ALTER TABLE platform_workspace_mcp_events ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME platform_workspace_mcp_events_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+--
+-- Name: platform_workspace_mcp_links; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_workspace_mcp_links (
+    workspace_id uuid NOT NULL,
+    actor_id uuid NOT NULL,
+    version bigint DEFAULT 0 NOT NULL,
+    token_hash bytea,
+    token_cipher bytea,
+    token_hint text,
+    issued_at timestamp with time zone,
+    last_used_at timestamp with time zone,
+    CONSTRAINT platform_workspace_mcp_links_check CHECK ((((token_hash IS NULL) = (token_cipher IS NULL)) AND ((token_hash IS NULL) = (token_hint IS NULL)) AND ((token_hash IS NULL) = (issued_at IS NULL)))),
+    CONSTRAINT platform_workspace_mcp_links_version_check CHECK ((version >= 0))
+);
+
+
+--
+-- Name: platform_workspaces; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_workspaces (
+    id uuid NOT NULL,
+    name text NOT NULL,
+    description text DEFAULT ''::text NOT NULL,
+    version bigint DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    personal_owner_id uuid,
+    starter_pending boolean DEFAULT false NOT NULL,
+    assistant_agent_id uuid,
+    CONSTRAINT platform_workspaces_description_check CHECK ((length(description) <= 2000)),
+    CONSTRAINT platform_workspaces_name_check CHECK (((length(name) >= 1) AND (length(name) <= 100))),
+    CONSTRAINT platform_workspaces_version_check CHECK ((version > 0))
+);
+
+
+--
+-- Name: platform_xiaohongshu_employee_bindings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_xiaohongshu_employee_bindings (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    agent_id uuid NOT NULL,
+    account_id text NOT NULL,
+    account_name text NOT NULL,
+    bound_by uuid,
+    bound_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT platform_xiaohongshu_employee_bindings_account_id_check CHECK (((char_length(account_id) >= 1) AND (char_length(account_id) <= 256))),
+    CONSTRAINT platform_xiaohongshu_employee_bindings_account_name_check CHECK ((char_length(account_name) <= 256))
+);
+
+
+--
+-- Name: platform_xiaohongshu_package_bindings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_xiaohongshu_package_bindings (
+    workspace_id uuid NOT NULL,
+    agent_id uuid NOT NULL,
+    package_id uuid NOT NULL,
+    binding_id uuid NOT NULL
+);
+
+
+--
+-- Name: platform_xiaohongshu_scan_drafts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE platform_xiaohongshu_scan_drafts (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    agent_id uuid NOT NULL,
+    actor_id uuid NOT NULL,
+    expires_at timestamp with time zone NOT NULL
+);
+
+
+--
+-- Name: manager_artifact_offers manager_artifact_offers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_artifact_offers
+    ADD CONSTRAINT manager_artifact_offers_pkey PRIMARY KEY (chat_turn_id, input_id, artifact_id);
+
+
+--
+-- Name: manager_artifact_selections manager_artifact_selections_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_artifact_selections
+    ADD CONSTRAINT manager_artifact_selections_pkey PRIMARY KEY (chat_turn_id, artifact_id, inbox_id);
+
+
+--
+-- Name: manager_capability_calls manager_capability_calls_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_capability_calls
+    ADD CONSTRAINT manager_capability_calls_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: manager_capability_calls manager_capability_calls_turn_id_native_tool_call_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_capability_calls
+    ADD CONSTRAINT manager_capability_calls_turn_id_native_tool_call_id_key UNIQUE (turn_id, native_tool_call_id);
+
+
+--
+-- Name: manager_channel_deliveries manager_channel_deliveries_inbox_id_kind_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_channel_deliveries
+    ADD CONSTRAINT manager_channel_deliveries_inbox_id_kind_key UNIQUE (inbox_id, kind);
+
+
+--
+-- Name: manager_channel_deliveries manager_channel_deliveries_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_channel_deliveries
+    ADD CONSTRAINT manager_channel_deliveries_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: manager_channel_delivery_receipts manager_channel_delivery_rece_delivery_id_attempt_token_rec_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_channel_delivery_receipts
+    ADD CONSTRAINT manager_channel_delivery_rece_delivery_id_attempt_token_rec_key UNIQUE (delivery_id, attempt_token, receipt_digest);
+
+
+--
+-- Name: manager_channel_delivery_receipts manager_channel_delivery_receipts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_channel_delivery_receipts
+    ADD CONSTRAINT manager_channel_delivery_receipts_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: manager_channel_group_events manager_channel_group_events_binding_id_identity_epoch_exte_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_channel_group_events
+    ADD CONSTRAINT manager_channel_group_events_binding_id_identity_epoch_exte_key UNIQUE (binding_id, identity_epoch, external_tenant_id, provider_event_id);
+
+
+--
+-- Name: manager_channel_group_events manager_channel_group_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_channel_group_events
+    ADD CONSTRAINT manager_channel_group_events_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: manager_channel_group_members manager_channel_group_members_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_channel_group_members
+    ADD CONSTRAINT manager_channel_group_members_pkey PRIMARY KEY (binding_id, identity_epoch, external_tenant_id, external_chat_id, member_id);
+
+
+--
+-- Name: manager_channel_groups manager_channel_groups_binding_id_identity_epoch_external_t_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_channel_groups
+    ADD CONSTRAINT manager_channel_groups_binding_id_identity_epoch_external_t_key UNIQUE (binding_id, identity_epoch, external_tenant_id, external_chat_id);
+
+
+--
+-- Name: manager_channel_groups manager_channel_groups_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_channel_groups
+    ADD CONSTRAINT manager_channel_groups_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: manager_channel_history_boundaries manager_channel_history_boundaries_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_channel_history_boundaries
+    ADD CONSTRAINT manager_channel_history_boundaries_pkey PRIMARY KEY (conversation_id);
+
+
+--
+-- Name: manager_channel_history_jobs manager_channel_history_jobs_inbox_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_channel_history_jobs
+    ADD CONSTRAINT manager_channel_history_jobs_inbox_id_key UNIQUE (inbox_id);
+
+
+--
+-- Name: manager_channel_history_jobs manager_channel_history_jobs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_channel_history_jobs
+    ADD CONSTRAINT manager_channel_history_jobs_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: manager_channel_inbox manager_channel_inbox_binding_id_identity_epoch_external_t_key1; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_channel_inbox
+    ADD CONSTRAINT manager_channel_inbox_binding_id_identity_epoch_external_t_key1 UNIQUE (binding_id, identity_epoch, external_tenant_id, provider_message_id);
+
+
+--
+-- Name: manager_channel_inbox manager_channel_inbox_binding_id_identity_epoch_external_te_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_channel_inbox
+    ADD CONSTRAINT manager_channel_inbox_binding_id_identity_epoch_external_te_key UNIQUE (binding_id, identity_epoch, external_tenant_id, provider_event_id);
+
+
+--
+-- Name: manager_channel_inbox manager_channel_inbox_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_channel_inbox
+    ADD CONSTRAINT manager_channel_inbox_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: manager_channel_media manager_channel_media_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_channel_media
+    ADD CONSTRAINT manager_channel_media_pkey PRIMARY KEY (inbox_id, ordinal);
+
+
+--
+-- Name: manager_channel_principals manager_channel_principals_binding_id_identity_epoch_extern_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_channel_principals
+    ADD CONSTRAINT manager_channel_principals_binding_id_identity_epoch_extern_key UNIQUE (binding_id, identity_epoch, external_tenant_id, external_user_id);
+
+
+--
+-- Name: manager_channel_principals manager_channel_principals_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_channel_principals
+    ADD CONSTRAINT manager_channel_principals_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: manager_channel_principals manager_channel_principals_workspace_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_channel_principals
+    ADD CONSTRAINT manager_channel_principals_workspace_id_id_key UNIQUE (workspace_id, id);
+
+
+--
+-- Name: manager_channel_speaker_aliases manager_channel_speaker_aliases_conversation_id_ordinal_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_channel_speaker_aliases
+    ADD CONSTRAINT manager_channel_speaker_aliases_conversation_id_ordinal_key UNIQUE (conversation_id, ordinal);
+
+
+--
+-- Name: manager_channel_speaker_aliases manager_channel_speaker_aliases_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_channel_speaker_aliases
+    ADD CONSTRAINT manager_channel_speaker_aliases_pkey PRIMARY KEY (conversation_id, identity_key);
+
+
+--
+-- Name: manager_chat_intermediate_replies manager_chat_intermediate_replies_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_chat_intermediate_replies
+    ADD CONSTRAINT manager_chat_intermediate_replies_pkey PRIMARY KEY (message_id);
+
+
+--
+-- Name: manager_chat_intermediate_replies manager_chat_intermediate_replies_session_id_event_seq_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_chat_intermediate_replies
+    ADD CONSTRAINT manager_chat_intermediate_replies_session_id_event_seq_key UNIQUE (session_id, event_seq);
+
+
+--
+-- Name: manager_chat_schedule_operations manager_chat_schedule_operations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_chat_schedule_operations
+    ADD CONSTRAINT manager_chat_schedule_operations_pkey PRIMARY KEY (source_session_id, actor_id, request_hash);
+
+
+--
+-- Name: manager_chat_schedule_runs manager_chat_schedule_runs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_chat_schedule_runs
+    ADD CONSTRAINT manager_chat_schedule_runs_pkey PRIMARY KEY (schedule_id, due);
+
+
+--
+-- Name: manager_chat_schedule_runs manager_chat_schedule_runs_task_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_chat_schedule_runs
+    ADD CONSTRAINT manager_chat_schedule_runs_task_id_key UNIQUE (task_id);
+
+
+--
+-- Name: manager_chat_schedules manager_chat_schedules_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_chat_schedules
+    ADD CONSTRAINT manager_chat_schedules_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: manager_conversation_sandboxes manager_conversation_sandboxes_conversation_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_conversation_sandboxes
+    ADD CONSTRAINT manager_conversation_sandboxes_conversation_id_key UNIQUE (conversation_id);
+
+
+--
+-- Name: manager_conversation_sandboxes manager_conversation_sandboxes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_conversation_sandboxes
+    ADD CONSTRAINT manager_conversation_sandboxes_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: manager_conversation_sandboxes manager_conversation_sandboxes_session_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_conversation_sandboxes
+    ADD CONSTRAINT manager_conversation_sandboxes_session_id_key UNIQUE (session_id);
+
+
+--
+-- Name: manager_conversation_sandboxes manager_conversation_sandboxes_task_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_conversation_sandboxes
+    ADD CONSTRAINT manager_conversation_sandboxes_task_id_key UNIQUE (task_id);
+
+
+--
+-- Name: manager_conversations manager_conversations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_conversations
+    ADD CONSTRAINT manager_conversations_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: manager_conversations manager_conversations_workspace_id_id_agent_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_conversations
+    ADD CONSTRAINT manager_conversations_workspace_id_id_agent_id_key UNIQUE (workspace_id, id, agent_id);
+
+
+--
+-- Name: manager_conversations manager_conversations_workspace_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_conversations
+    ADD CONSTRAINT manager_conversations_workspace_id_id_key UNIQUE (workspace_id, id);
+
+
+--
+-- Name: manager_delegation_attachment_retries manager_delegation_attachment_retries_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_delegation_attachment_retries
+    ADD CONSTRAINT manager_delegation_attachment_retries_pkey PRIMARY KEY (source_input_id, destination);
+
+
+--
+-- Name: manager_dingtalk_proactive_send_observations manager_dingtalk_proactive_send_observations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_dingtalk_proactive_send_observations
+    ADD CONSTRAINT manager_dingtalk_proactive_send_observations_pkey PRIMARY KEY (binding_id);
+
+
+--
+-- Name: manager_engines manager_engines_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_engines
+    ADD CONSTRAINT manager_engines_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: manager_group_history_grant_sets manager_group_history_grant_sets_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_group_history_grant_sets
+    ADD CONSTRAINT manager_group_history_grant_sets_pkey PRIMARY KEY (input_id);
+
+
+--
+-- Name: manager_group_history_grants manager_group_history_grants_input_id_policy_id_edge_ordina_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_group_history_grants
+    ADD CONSTRAINT manager_group_history_grants_input_id_policy_id_edge_ordina_key UNIQUE (input_id, policy_id, edge_ordinal);
+
+
+--
+-- Name: manager_group_history_grants manager_group_history_grants_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_group_history_grants
+    ADD CONSTRAINT manager_group_history_grants_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: manager_group_history_queries manager_group_history_queries_parent_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_group_history_queries
+    ADD CONSTRAINT manager_group_history_queries_parent_id_key UNIQUE (parent_id);
+
+
+--
+-- Name: manager_group_history_queries manager_group_history_queries_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_group_history_queries
+    ADD CONSTRAINT manager_group_history_queries_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: manager_group_history_reads manager_group_history_reads_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_group_history_reads
+    ADD CONSTRAINT manager_group_history_reads_pkey PRIMARY KEY (query_id);
+
+
+--
+-- Name: manager_group_sharing_lineage manager_group_sharing_lineage_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_group_sharing_lineage
+    ADD CONSTRAINT manager_group_sharing_lineage_pkey PRIMARY KEY (workspace_id, destination_key, source_key);
+
+
+--
+-- Name: manager_hook_ingress_budgets manager_hook_ingress_budgets_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_hook_ingress_budgets
+    ADD CONSTRAINT manager_hook_ingress_budgets_pkey PRIMARY KEY (workspace_id, trigger_id);
+
+
+--
+-- Name: manager_human_assistant_clarifications manager_human_assistant_clarifications_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_assistant_clarifications
+    ADD CONSTRAINT manager_human_assistant_clarifications_pkey PRIMARY KEY (input_id, request_id, question_version);
+
+
+--
+-- Name: manager_human_chat_inputs manager_human_chat_inputs_inbox_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_chat_inputs
+    ADD CONSTRAINT manager_human_chat_inputs_inbox_id_key UNIQUE (inbox_id);
+
+
+--
+-- Name: manager_human_chat_inputs manager_human_chat_inputs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_chat_inputs
+    ADD CONSTRAINT manager_human_chat_inputs_pkey PRIMARY KEY (input_id);
+
+
+--
+-- Name: manager_human_clarifications manager_human_clarifications_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_clarifications
+    ADD CONSTRAINT manager_human_clarifications_pkey PRIMARY KEY (request_id, question_version, body_digest);
+
+
+--
+-- Name: manager_human_dm_context manager_human_dm_context_input_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_dm_context
+    ADD CONSTRAINT manager_human_dm_context_input_id_key UNIQUE (input_id);
+
+
+--
+-- Name: manager_human_dm_context manager_human_dm_context_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_dm_context
+    ADD CONSTRAINT manager_human_dm_context_pkey PRIMARY KEY (source_id);
+
+
+--
+-- Name: manager_human_notices manager_human_notices_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_notices
+    ADD CONSTRAINT manager_human_notices_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: manager_human_notices manager_human_notices_request_id_request_version_recipient_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_notices
+    ADD CONSTRAINT manager_human_notices_request_id_request_version_recipient_key UNIQUE (request_id, request_version, recipient);
+
+
+--
+-- Name: manager_human_numbered_answers manager_human_numbered_answers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_numbered_answers
+    ADD CONSTRAINT manager_human_numbered_answers_pkey PRIMARY KEY (request_id, question_version, ordinal);
+
+
+--
+-- Name: manager_human_recovery_audit manager_human_recovery_audit_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_recovery_audit
+    ADD CONSTRAINT manager_human_recovery_audit_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: manager_human_recovery_audit manager_human_recovery_audit_request_id_next_version_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_recovery_audit
+    ADD CONSTRAINT manager_human_recovery_audit_request_id_next_version_key UNIQUE (request_id, next_version);
+
+
+--
+-- Name: manager_human_rejection_notices manager_human_rejection_notices_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_rejection_notices
+    ADD CONSTRAINT manager_human_rejection_notices_pkey PRIMARY KEY (request_id);
+
+
+--
+-- Name: manager_human_requests manager_human_request_replaced_once; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_requests
+    ADD CONSTRAINT manager_human_request_replaced_once UNIQUE (replaces_request_id);
+
+
+--
+-- Name: manager_human_requests manager_human_requests_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_requests
+    ADD CONSTRAINT manager_human_requests_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: manager_human_requests manager_human_requests_resume_input_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_requests
+    ADD CONSTRAINT manager_human_requests_resume_input_id_key UNIQUE (resume_input_id);
+
+
+--
+-- Name: manager_human_response_operations manager_human_response_operations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_response_operations
+    ADD CONSTRAINT manager_human_response_operations_pkey PRIMARY KEY (input_id, operation_id);
+
+
+--
+-- Name: manager_input_dedup manager_input_dedup_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_input_dedup
+    ADD CONSTRAINT manager_input_dedup_pkey PRIMARY KEY (workspace_id, actor_id, operation_kind, target, request_key);
+
+
+--
+-- Name: manager_inputs manager_inputs_human_request_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_inputs
+    ADD CONSTRAINT manager_inputs_human_request_id_key UNIQUE (human_request_id);
+
+
+--
+-- Name: manager_inputs manager_inputs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_inputs
+    ADD CONSTRAINT manager_inputs_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: manager_inputs manager_inputs_report_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_inputs
+    ADD CONSTRAINT manager_inputs_report_id_key UNIQUE (report_id);
+
+
+--
+-- Name: manager_inputs manager_inputs_session_id_seq_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_inputs
+    ADD CONSTRAINT manager_inputs_session_id_seq_key UNIQUE (session_id, seq);
+
+
+--
+-- Name: manager_inputs manager_inputs_work_submission_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_inputs
+    ADD CONSTRAINT manager_inputs_work_submission_id_key UNIQUE (work_submission_id);
+
+
+--
+-- Name: manager_inputs manager_inputs_workspace_id_session_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_inputs
+    ADD CONSTRAINT manager_inputs_workspace_id_session_id_id_key UNIQUE (workspace_id, session_id, id);
+
+
+--
+-- Name: manager_process_completions manager_process_completions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_process_completions
+    ADD CONSTRAINT manager_process_completions_pkey PRIMARY KEY (session_id, process_id);
+
+
+--
+-- Name: manager_report_artifacts manager_report_artifacts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_report_artifacts
+    ADD CONSTRAINT manager_report_artifacts_pkey PRIMARY KEY (report_id, artifact_id);
+
+
+--
+-- Name: manager_session_events manager_session_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_session_events
+    ADD CONSTRAINT manager_session_events_pkey PRIMARY KEY (session_id, seq);
+
+
+--
+-- Name: manager_session_plugin_tools manager_session_plugin_tools_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_session_plugin_tools
+    ADD CONSTRAINT manager_session_plugin_tools_pkey PRIMARY KEY (session_id, snapshot_id, plugin_version_id);
+
+
+--
+-- Name: manager_sessions manager_sessions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_sessions
+    ADD CONSTRAINT manager_sessions_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: manager_sessions manager_sessions_workspace_id_conversation_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_sessions
+    ADD CONSTRAINT manager_sessions_workspace_id_conversation_id_id_key UNIQUE (workspace_id, conversation_id, id);
+
+
+--
+-- Name: manager_sessions manager_sessions_workspace_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_sessions
+    ADD CONSTRAINT manager_sessions_workspace_id_id_key UNIQUE (workspace_id, id);
+
+
+--
+-- Name: manager_task_artifacts manager_task_artifacts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_artifacts
+    ADD CONSTRAINT manager_task_artifacts_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: manager_task_artifacts manager_task_artifacts_turn_id_path_version_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_artifacts
+    ADD CONSTRAINT manager_task_artifacts_turn_id_path_version_key UNIQUE (turn_id, path, version);
+
+
+--
+-- Name: manager_task_card_artifacts manager_task_card_artifacts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_card_artifacts
+    ADD CONSTRAINT manager_task_card_artifacts_pkey PRIMARY KEY (task_id, edition, artifact_id);
+
+
+--
+-- Name: manager_task_card_comments manager_task_card_comments_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_card_comments
+    ADD CONSTRAINT manager_task_card_comments_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: manager_task_card_comments manager_task_card_comments_queued_input_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_card_comments
+    ADD CONSTRAINT manager_task_card_comments_queued_input_id_key UNIQUE (queued_input_id);
+
+
+--
+-- Name: manager_task_card_comments manager_task_card_comments_task_id_actor_id_request_key_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_card_comments
+    ADD CONSTRAINT manager_task_card_comments_task_id_actor_id_request_key_key UNIQUE (task_id, actor_id, request_key);
+
+
+--
+-- Name: manager_task_card_editions manager_task_card_editions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_card_editions
+    ADD CONSTRAINT manager_task_card_editions_pkey PRIMARY KEY (task_id, edition);
+
+
+--
+-- Name: manager_task_card_handoff_files manager_task_card_handoff_files_handoff_id_ordinal_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_card_handoff_files
+    ADD CONSTRAINT manager_task_card_handoff_files_handoff_id_ordinal_key UNIQUE (handoff_id, ordinal);
+
+
+--
+-- Name: manager_task_card_handoff_files manager_task_card_handoff_files_handoff_id_source_path_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_card_handoff_files
+    ADD CONSTRAINT manager_task_card_handoff_files_handoff_id_source_path_key UNIQUE (handoff_id, source_path);
+
+
+--
+-- Name: manager_task_card_handoff_files manager_task_card_handoff_files_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_card_handoff_files
+    ADD CONSTRAINT manager_task_card_handoff_files_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: manager_task_card_handoffs manager_task_card_handoffs_destination_session_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_card_handoffs
+    ADD CONSTRAINT manager_task_card_handoffs_destination_session_id_key UNIQUE (destination_session_id);
+
+
+--
+-- Name: manager_task_card_handoffs manager_task_card_handoffs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_card_handoffs
+    ADD CONSTRAINT manager_task_card_handoffs_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: manager_task_card_handoffs manager_task_card_handoffs_source_turn_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_card_handoffs
+    ADD CONSTRAINT manager_task_card_handoffs_source_turn_id_key UNIQUE (source_turn_id);
+
+
+--
+-- Name: manager_task_card_inputs manager_task_card_inputs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_card_inputs
+    ADD CONSTRAINT manager_task_card_inputs_pkey PRIMARY KEY (input_id, task_id);
+
+
+--
+-- Name: manager_task_detail_deliveries manager_task_detail_deliveries_grant_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_detail_deliveries
+    ADD CONSTRAINT manager_task_detail_deliveries_grant_id_key UNIQUE (grant_id);
+
+
+--
+-- Name: manager_task_detail_deliveries manager_task_detail_deliveries_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_detail_deliveries
+    ADD CONSTRAINT manager_task_detail_deliveries_pkey PRIMARY KEY (delivery_id);
+
+
+--
+-- Name: manager_task_detail_grants manager_task_detail_grants_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_detail_grants
+    ADD CONSTRAINT manager_task_detail_grants_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: manager_task_detail_grants manager_task_detail_grants_token_digest_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_detail_grants
+    ADD CONSTRAINT manager_task_detail_grants_token_digest_key UNIQUE (token_digest);
+
+
+--
+-- Name: manager_task_detail_operations manager_task_detail_operations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_detail_operations
+    ADD CONSTRAINT manager_task_detail_operations_pkey PRIMARY KEY (grant_id, action, request_key);
+
+
+--
+-- Name: manager_task_plan_operations manager_task_plan_operations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_plan_operations
+    ADD CONSTRAINT manager_task_plan_operations_pkey PRIMARY KEY (workspace_id, source_session_id, actor_id, request_key);
+
+
+--
+-- Name: manager_task_reports manager_task_reports_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_reports
+    ADD CONSTRAINT manager_task_reports_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: manager_task_reports manager_task_reports_source_input_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_reports
+    ADD CONSTRAINT manager_task_reports_source_input_id_key UNIQUE (source_input_id);
+
+
+--
+-- Name: manager_task_reports manager_task_reports_source_turn_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_reports
+    ADD CONSTRAINT manager_task_reports_source_turn_id_key UNIQUE (source_turn_id);
+
+
+--
+-- Name: manager_task_reports manager_task_reports_target_input_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_reports
+    ADD CONSTRAINT manager_task_reports_target_input_id_key UNIQUE (target_input_id);
+
+
+--
+-- Name: manager_task_space_agents manager_task_space_agents_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_space_agents
+    ADD CONSTRAINT manager_task_space_agents_pkey PRIMARY KEY (task_space_id, agent_id);
+
+
+--
+-- Name: manager_task_space_requests manager_task_space_requests_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_space_requests
+    ADD CONSTRAINT manager_task_space_requests_pkey PRIMARY KEY (workspace_id, actor_id, request_key);
+
+
+--
+-- Name: manager_task_space_summaries manager_task_space_summaries_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_space_summaries
+    ADD CONSTRAINT manager_task_space_summaries_pkey PRIMARY KEY (turn_id);
+
+
+--
+-- Name: manager_task_spaces manager_task_spaces_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_spaces
+    ADD CONSTRAINT manager_task_spaces_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: manager_task_spaces manager_task_spaces_workspace_id_business_key_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_spaces
+    ADD CONSTRAINT manager_task_spaces_workspace_id_business_key_key UNIQUE (workspace_id, business_key);
+
+
+--
+-- Name: manager_task_spaces manager_task_spaces_workspace_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_spaces
+    ADD CONSTRAINT manager_task_spaces_workspace_id_id_key UNIQUE (workspace_id, id);
+
+
+--
+-- Name: manager_tasks manager_tasks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_tasks
+    ADD CONSTRAINT manager_tasks_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: manager_tasks manager_tasks_workspace_id_conversation_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_tasks
+    ADD CONSTRAINT manager_tasks_workspace_id_conversation_id_id_key UNIQUE (workspace_id, conversation_id, id);
+
+
+--
+-- Name: manager_tasks manager_tasks_workspace_id_execution_task_space_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_tasks
+    ADD CONSTRAINT manager_tasks_workspace_id_execution_task_space_id_id_key UNIQUE (workspace_id, execution_task_space_id, id);
+
+
+--
+-- Name: manager_tasks manager_tasks_workspace_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_tasks
+    ADD CONSTRAINT manager_tasks_workspace_id_id_key UNIQUE (workspace_id, id);
+
+
+--
+-- Name: manager_tasks manager_tasks_workspace_id_task_space_id_agent_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_tasks
+    ADD CONSTRAINT manager_tasks_workspace_id_task_space_id_agent_id_id_key UNIQUE (workspace_id, task_space_id, agent_id, id);
+
+
+--
+-- Name: manager_tasks manager_tasks_workspace_task; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_tasks
+    ADD CONSTRAINT manager_tasks_workspace_task UNIQUE (workspace_id, id);
+
+
+--
+-- Name: manager_trigger_credentials manager_trigger_credentials_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_trigger_credentials
+    ADD CONSTRAINT manager_trigger_credentials_pkey PRIMARY KEY (trigger_id, key_id);
+
+
+--
+-- Name: manager_trigger_events manager_trigger_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_trigger_events
+    ADD CONSTRAINT manager_trigger_events_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: manager_trigger_events manager_trigger_events_trigger_id_event_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_trigger_events
+    ADD CONSTRAINT manager_trigger_events_trigger_id_event_id_key UNIQUE (trigger_id, event_id);
+
+
+--
+-- Name: manager_trigger_events manager_trigger_events_workspace_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_trigger_events
+    ADD CONSTRAINT manager_trigger_events_workspace_id_id_key UNIQUE (workspace_id, id);
+
+
+--
+-- Name: manager_trigger_notification_receipts manager_trigger_notification_receipts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_trigger_notification_receipts
+    ADD CONSTRAINT manager_trigger_notification_receipts_pkey PRIMARY KEY (notification_id, attempt_token, receipt_digest);
+
+
+--
+-- Name: manager_trigger_notification_targets manager_trigger_notification_targets_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_trigger_notification_targets
+    ADD CONSTRAINT manager_trigger_notification_targets_pkey PRIMARY KEY (task_id, conversation_id);
+
+
+--
+-- Name: manager_trigger_notifications manager_trigger_notifications_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_trigger_notifications
+    ADD CONSTRAINT manager_trigger_notifications_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: manager_trigger_notifications manager_trigger_notifications_source_input_id_conversation__key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_trigger_notifications
+    ADD CONSTRAINT manager_trigger_notifications_source_input_id_conversation__key UNIQUE (source_input_id, conversation_id);
+
+
+--
+-- Name: manager_triggers manager_triggers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_triggers
+    ADD CONSTRAINT manager_triggers_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: manager_triggers manager_triggers_workspace_id_agent_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_triggers
+    ADD CONSTRAINT manager_triggers_workspace_id_agent_id_id_key UNIQUE (workspace_id, agent_id, id);
+
+
+--
+-- Name: manager_triggers manager_triggers_workspace_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_triggers
+    ADD CONSTRAINT manager_triggers_workspace_id_id_key UNIQUE (workspace_id, id);
+
+
+--
+-- Name: manager_turns manager_turns_input_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_turns
+    ADD CONSTRAINT manager_turns_input_id_key UNIQUE (input_id);
+
+
+--
+-- Name: manager_turns manager_turns_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_turns
+    ADD CONSTRAINT manager_turns_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: manager_turns manager_turns_session_id_turn_no_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_turns
+    ADD CONSTRAINT manager_turns_session_id_turn_no_key UNIQUE (session_id, turn_no);
+
+
+--
+-- Name: manager_turns manager_turns_workspace_id_session_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_turns
+    ADD CONSTRAINT manager_turns_workspace_id_session_id_id_key UNIQUE (workspace_id, session_id, id);
+
+
+--
+-- Name: manager_web_attachments manager_web_attachments_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_web_attachments
+    ADD CONSTRAINT manager_web_attachments_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: manager_web_attachments manager_web_attachments_workspace_id_conversation_id_actor__key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_web_attachments
+    ADD CONSTRAINT manager_web_attachments_workspace_id_conversation_id_actor__key UNIQUE (workspace_id, conversation_id, actor_id, request_key);
+
+
+--
+-- Name: manager_web_group_inbox manager_web_group_inbox_input_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_web_group_inbox
+    ADD CONSTRAINT manager_web_group_inbox_input_id_key UNIQUE (input_id);
+
+
+--
+-- Name: manager_web_group_inbox manager_web_group_inbox_message_id_agent_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_web_group_inbox
+    ADD CONSTRAINT manager_web_group_inbox_message_id_agent_id_key UNIQUE (message_id, agent_id);
+
+
+--
+-- Name: manager_web_group_inbox manager_web_group_inbox_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_web_group_inbox
+    ADD CONSTRAINT manager_web_group_inbox_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: manager_web_group_messages manager_web_group_messages_group_id_sender_id_request_key_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_web_group_messages
+    ADD CONSTRAINT manager_web_group_messages_group_id_sender_id_request_key_key UNIQUE (group_id, sender_id, request_key);
+
+
+--
+-- Name: manager_web_group_messages manager_web_group_messages_group_id_seq_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_web_group_messages
+    ADD CONSTRAINT manager_web_group_messages_group_id_seq_key UNIQUE (group_id, seq);
+
+
+--
+-- Name: manager_web_group_messages manager_web_group_messages_origin_input_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_web_group_messages
+    ADD CONSTRAINT manager_web_group_messages_origin_input_id_key UNIQUE (origin_input_id);
+
+
+--
+-- Name: manager_web_group_messages manager_web_group_messages_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_web_group_messages
+    ADD CONSTRAINT manager_web_group_messages_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: manager_web_group_streams manager_web_group_streams_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_web_group_streams
+    ADD CONSTRAINT manager_web_group_streams_pkey PRIMARY KEY (group_id);
+
+
+--
+-- Name: manager_web_reply_artifacts manager_web_reply_artifacts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_web_reply_artifacts
+    ADD CONSTRAINT manager_web_reply_artifacts_pkey PRIMARY KEY (chat_turn_id, artifact_id);
+
+
+--
+-- Name: manager_webhook_deliveries manager_webhook_deliveries_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_webhook_deliveries
+    ADD CONSTRAINT manager_webhook_deliveries_pkey PRIMARY KEY (trigger_id, delivery_id);
+
+
+--
+-- Name: manager_webhook_payloads manager_webhook_payloads_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_webhook_payloads
+    ADD CONSTRAINT manager_webhook_payloads_pkey PRIMARY KEY (event_id);
+
+
+--
+-- Name: manager_work_amendments manager_work_amendments_input_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_amendments
+    ADD CONSTRAINT manager_work_amendments_input_id_key UNIQUE (input_id);
+
+
+--
+-- Name: manager_work_amendments manager_work_amendments_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_amendments
+    ADD CONSTRAINT manager_work_amendments_pkey PRIMARY KEY (work_item_id, requirements_version);
+
+
+--
+-- Name: manager_work_amendments manager_work_amendments_work_item_id_request_key_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_amendments
+    ADD CONSTRAINT manager_work_amendments_work_item_id_request_key_key UNIQUE (work_item_id, request_key);
+
+
+--
+-- Name: manager_work_assignments manager_work_assignments_boundary_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_assignments
+    ADD CONSTRAINT manager_work_assignments_boundary_id_key UNIQUE (boundary_id);
+
+
+--
+-- Name: manager_work_assignments manager_work_assignments_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_assignments
+    ADD CONSTRAINT manager_work_assignments_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: manager_work_assignments manager_work_assignments_session_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_assignments
+    ADD CONSTRAINT manager_work_assignments_session_id_key UNIQUE (session_id);
+
+
+--
+-- Name: manager_work_boundaries manager_work_boundaries_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_boundaries
+    ADD CONSTRAINT manager_work_boundaries_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: manager_work_boundaries manager_work_boundaries_turn_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_boundaries
+    ADD CONSTRAINT manager_work_boundaries_turn_id_key UNIQUE (turn_id);
+
+
+--
+-- Name: manager_work_events manager_work_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_events
+    ADD CONSTRAINT manager_work_events_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: manager_work_file_selections manager_work_file_selections_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_file_selections
+    ADD CONSTRAINT manager_work_file_selections_pkey PRIMARY KEY (boundary_id, file_id);
+
+
+--
+-- Name: manager_work_files manager_work_files_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_files
+    ADD CONSTRAINT manager_work_files_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: manager_work_items manager_work_items_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_items
+    ADD CONSTRAINT manager_work_items_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: manager_work_items manager_work_items_task_space_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_items
+    ADD CONSTRAINT manager_work_items_task_space_id_key UNIQUE (task_space_id);
+
+
+--
+-- Name: manager_work_notice_targets manager_work_notice_targets_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_notice_targets
+    ADD CONSTRAINT manager_work_notice_targets_pkey PRIMARY KEY (event_id, conversation_id);
+
+
+--
+-- Name: manager_xiaohongshu_dispatches manager_xiaohongshu_dispatche_turn_id_binding_id_action_rev_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_xiaohongshu_dispatches
+    ADD CONSTRAINT manager_xiaohongshu_dispatche_turn_id_binding_id_action_rev_key UNIQUE (turn_id, binding_id, action, review_hash);
+
+
+--
+-- Name: manager_xiaohongshu_dispatches manager_xiaohongshu_dispatches_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_xiaohongshu_dispatches
+    ADD CONSTRAINT manager_xiaohongshu_dispatches_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_accounts platform_accounts_email_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_accounts
+    ADD CONSTRAINT platform_accounts_email_key UNIQUE (email);
+
+
+--
+-- Name: platform_accounts platform_accounts_mcp_workspace_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_accounts
+    ADD CONSTRAINT platform_accounts_mcp_workspace_id_id_key UNIQUE (mcp_workspace_id, id);
+
+
+--
+-- Name: platform_accounts platform_accounts_mcp_workspace_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_accounts
+    ADD CONSTRAINT platform_accounts_mcp_workspace_id_key UNIQUE (mcp_workspace_id);
+
+
+--
+-- Name: platform_accounts platform_accounts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_accounts
+    ADD CONSTRAINT platform_accounts_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_admin_state platform_admin_state_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_admin_state
+    ADD CONSTRAINT platform_admin_state_pkey PRIMARY KEY (singleton);
+
+
+--
+-- Name: platform_agent_channel_maintainers platform_agent_channel_maintainers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_channel_maintainers
+    ADD CONSTRAINT platform_agent_channel_maintainers_pkey PRIMARY KEY (agent_id, binding_id, identity_epoch, external_id);
+
+
+--
+-- Name: platform_agent_human_recipients platform_agent_human_recipients_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_human_recipients
+    ADD CONSTRAINT platform_agent_human_recipients_pkey PRIMARY KEY (agent_id);
+
+
+--
+-- Name: platform_agent_maintainer_audit platform_agent_maintainer_audit_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_maintainer_audit
+    ADD CONSTRAINT platform_agent_maintainer_audit_pkey PRIMARY KEY (agent_id, version);
+
+
+--
+-- Name: platform_agent_maintainers platform_agent_maintainers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_maintainers
+    ADD CONSTRAINT platform_agent_maintainers_pkey PRIMARY KEY (agent_id, user_id);
+
+
+--
+-- Name: platform_agent_model_keys platform_agent_model_keys_key_hash_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_model_keys
+    ADD CONSTRAINT platform_agent_model_keys_key_hash_key UNIQUE (key_hash);
+
+
+--
+-- Name: platform_agent_model_keys platform_agent_model_keys_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_model_keys
+    ADD CONSTRAINT platform_agent_model_keys_pkey PRIMARY KEY (agent_id);
+
+
+--
+-- Name: platform_agent_plugin_connection_settings platform_agent_plugin_connection_settings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_plugin_connection_settings
+    ADD CONSTRAINT platform_agent_plugin_connection_settings_pkey PRIMARY KEY (workspace_id, agent_id, plugin_id);
+
+
+--
+-- Name: platform_agent_template_resource_imports platform_agent_template_resource_imports_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_template_resource_imports
+    ADD CONSTRAINT platform_agent_template_resource_imports_pkey PRIMARY KEY (workspace_id, template_version_id, resource_key);
+
+
+--
+-- Name: platform_agent_template_version_resources platform_agent_template_version_resources_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_template_version_resources
+    ADD CONSTRAINT platform_agent_template_version_resources_pkey PRIMARY KEY (template_version_id, resource_key);
+
+
+--
+-- Name: platform_agent_template_versions platform_agent_template_versions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_template_versions
+    ADD CONSTRAINT platform_agent_template_versions_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_agent_template_versions platform_agent_template_versions_template_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_template_versions
+    ADD CONSTRAINT platform_agent_template_versions_template_id_id_key UNIQUE (template_id, id);
+
+
+--
+-- Name: platform_agent_template_versions platform_agent_template_versions_template_id_sequence_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_template_versions
+    ADD CONSTRAINT platform_agent_template_versions_template_id_sequence_key UNIQUE (template_id, sequence);
+
+
+--
+-- Name: platform_agent_templates platform_agent_templates_builtin_key_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_templates
+    ADD CONSTRAINT platform_agent_templates_builtin_key_key UNIQUE (builtin_key);
+
+
+--
+-- Name: platform_agent_templates platform_agent_templates_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_templates
+    ADD CONSTRAINT platform_agent_templates_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_agent_versions platform_agent_versions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_versions
+    ADD CONSTRAINT platform_agent_versions_pkey PRIMARY KEY (agent_id, version);
+
+
+--
+-- Name: platform_agents platform_agents_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agents
+    ADD CONSTRAINT platform_agents_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_agents platform_agents_workspace_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agents
+    ADD CONSTRAINT platform_agents_workspace_id_id_key UNIQUE (workspace_id, id);
+
+
+--
+-- Name: platform_assistant_provisioning platform_assistant_provisioning_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_assistant_provisioning
+    ADD CONSTRAINT platform_assistant_provisioning_pkey PRIMARY KEY (workspace_id);
+
+
+--
+-- Name: platform_assistant_settings platform_assistant_settings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_assistant_settings
+    ADD CONSTRAINT platform_assistant_settings_pkey PRIMARY KEY (singleton);
+
+
+--
+-- Name: platform_capability_package_plugins platform_capability_package_plugins_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_capability_package_plugins
+    ADD CONSTRAINT platform_capability_package_plugins_pkey PRIMARY KEY (package_id, plugin_id);
+
+
+--
+-- Name: platform_capability_package_skills platform_capability_package_skills_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_capability_package_skills
+    ADD CONSTRAINT platform_capability_package_skills_pkey PRIMARY KEY (package_id, skill_id);
+
+
+--
+-- Name: platform_capability_package_versions platform_capability_package_versions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_capability_package_versions
+    ADD CONSTRAINT platform_capability_package_versions_pkey PRIMARY KEY (package_id, version);
+
+
+--
+-- Name: platform_capability_packages platform_capability_packages_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_capability_packages
+    ADD CONSTRAINT platform_capability_packages_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_capability_packages platform_capability_packages_workspace_id_agent_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_capability_packages
+    ADD CONSTRAINT platform_capability_packages_workspace_id_agent_id_id_key UNIQUE (workspace_id, agent_id, id);
+
+
+--
+-- Name: platform_capability_packages platform_capability_packages_workspace_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_capability_packages
+    ADD CONSTRAINT platform_capability_packages_workspace_id_id_key UNIQUE (workspace_id, id);
+
+
+--
+-- Name: platform_catalog_oauth_settings platform_catalog_oauth_settings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_catalog_oauth_settings
+    ADD CONSTRAINT platform_catalog_oauth_settings_pkey PRIMARY KEY (workspace_id, plugin_version_id);
+
+
+--
+-- Name: platform_channel_bindings platform_channel_bindings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_channel_bindings
+    ADD CONSTRAINT platform_channel_bindings_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_channel_bindings platform_channel_bindings_workspace_id_agent_id_provider_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_channel_bindings
+    ADD CONSTRAINT platform_channel_bindings_workspace_id_agent_id_provider_key UNIQUE (workspace_id, agent_id, provider);
+
+
+--
+-- Name: platform_channel_config_clock platform_channel_config_clock_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_channel_config_clock
+    ADD CONSTRAINT platform_channel_config_clock_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_channel_directory_departments platform_channel_directory_departments_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_channel_directory_departments
+    ADD CONSTRAINT platform_channel_directory_departments_pkey PRIMARY KEY (binding_id, department_id);
+
+
+--
+-- Name: platform_channel_directory_state platform_channel_directory_state_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_channel_directory_state
+    ADD CONSTRAINT platform_channel_directory_state_pkey PRIMARY KEY (binding_id);
+
+
+--
+-- Name: platform_channel_directory_users platform_channel_directory_users_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_channel_directory_users
+    ADD CONSTRAINT platform_channel_directory_users_pkey PRIMARY KEY (binding_id, user_id);
+
+
+--
+-- Name: platform_channel_download_settings platform_channel_download_settings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_channel_download_settings
+    ADD CONSTRAINT platform_channel_download_settings_pkey PRIMARY KEY (singleton);
+
+
+--
+-- Name: platform_channel_group_candidates platform_channel_group_candid_binding_id_identity_epoch_ext_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_channel_group_candidates
+    ADD CONSTRAINT platform_channel_group_candid_binding_id_identity_epoch_ext_key UNIQUE (binding_id, identity_epoch, external_tenant_id, external_chat_id);
+
+
+--
+-- Name: platform_channel_group_candidates platform_channel_group_candidates_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_channel_group_candidates
+    ADD CONSTRAINT platform_channel_group_candidates_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_channel_observed_chats platform_channel_observed_chats_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_channel_observed_chats
+    ADD CONSTRAINT platform_channel_observed_chats_id_key UNIQUE (id);
+
+
+--
+-- Name: platform_channel_observed_chats platform_channel_observed_chats_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_channel_observed_chats
+    ADD CONSTRAINT platform_channel_observed_chats_pkey PRIMARY KEY (binding_id, identity_epoch, external_tenant_id, external_chat_id);
+
+
+--
+-- Name: platform_community_settings platform_community_settings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_community_settings
+    ADD CONSTRAINT platform_community_settings_pkey PRIMARY KEY (singleton);
+
+
+--
+-- Name: platform_credit_ledger platform_credit_ledger_account_id_wallet_version_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_credit_ledger
+    ADD CONSTRAINT platform_credit_ledger_account_id_wallet_version_key UNIQUE (account_id, wallet_version);
+
+
+--
+-- Name: platform_credit_ledger platform_credit_ledger_biz_key_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_credit_ledger
+    ADD CONSTRAINT platform_credit_ledger_biz_key_key UNIQUE (biz_key);
+
+
+--
+-- Name: platform_credit_ledger platform_credit_ledger_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_credit_ledger
+    ADD CONSTRAINT platform_credit_ledger_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_credit_ledger platform_credit_ledger_usage_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_credit_ledger
+    ADD CONSTRAINT platform_credit_ledger_usage_id_key UNIQUE (usage_id);
+
+
+--
+-- Name: platform_credit_settings platform_credit_settings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_credit_settings
+    ADD CONSTRAINT platform_credit_settings_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_credit_wallets platform_credit_wallets_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_credit_wallets
+    ADD CONSTRAINT platform_credit_wallets_pkey PRIMARY KEY (account_id);
+
+
+--
+-- Name: platform_default_plugin_settings platform_default_plugin_settings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_default_plugin_settings
+    ADD CONSTRAINT platform_default_plugin_settings_pkey PRIMARY KEY (plugin_id);
+
+
+--
+-- Name: platform_developer_mode_settings platform_developer_mode_settings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_developer_mode_settings
+    ADD CONSTRAINT platform_developer_mode_settings_pkey PRIMARY KEY (singleton);
+
+
+--
+-- Name: platform_dingtalk_registrations platform_dingtalk_registratio_workspace_id_agent_id_operati_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_dingtalk_registrations
+    ADD CONSTRAINT platform_dingtalk_registratio_workspace_id_agent_id_operati_key UNIQUE (workspace_id, agent_id, operation_key);
+
+
+--
+-- Name: platform_dingtalk_registrations platform_dingtalk_registrations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_dingtalk_registrations
+    ADD CONSTRAINT platform_dingtalk_registrations_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_email_challenges platform_email_challenges_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_email_challenges
+    ADD CONSTRAINT platform_email_challenges_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_plugin_connections platform_employee_plugin_accounts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_plugin_connections
+    ADD CONSTRAINT platform_employee_plugin_accounts_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_plugin_connections platform_employee_plugin_accounts_workspace_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_plugin_connections
+    ADD CONSTRAINT platform_employee_plugin_accounts_workspace_id_id_key UNIQUE (workspace_id, id);
+
+
+--
+-- Name: platform_feishu_permission_checks platform_feishu_permission_checks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_feishu_permission_checks
+    ADD CONSTRAINT platform_feishu_permission_checks_pkey PRIMARY KEY (binding_id);
+
+
+--
+-- Name: platform_feishu_registrations platform_feishu_registrations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_feishu_registrations
+    ADD CONSTRAINT platform_feishu_registrations_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_feishu_registrations platform_feishu_registrations_workspace_id_agent_id_operati_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_feishu_registrations
+    ADD CONSTRAINT platform_feishu_registrations_workspace_id_agent_id_operati_key UNIQUE (workspace_id, agent_id, operation_key);
+
+
+--
+-- Name: platform_group_sharing_edges platform_group_sharing_edges_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_group_sharing_edges
+    ADD CONSTRAINT platform_group_sharing_edges_pkey PRIMARY KEY (policy_id, ordinal);
+
+
+--
+-- Name: platform_group_sharing_policies platform_group_sharing_policies_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_group_sharing_policies
+    ADD CONSTRAINT platform_group_sharing_policies_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_group_sharing_policy_events platform_group_sharing_policy_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_group_sharing_policy_events
+    ADD CONSTRAINT platform_group_sharing_policy_events_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_image_generation_config_versions platform_image_generation_config_versions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_image_generation_config_versions
+    ADD CONSTRAINT platform_image_generation_config_versions_pkey PRIMARY KEY (plugin_id, version);
+
+
+--
+-- Name: platform_image_generation_inputs platform_image_generation_inputs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_image_generation_inputs
+    ADD CONSTRAINT platform_image_generation_inputs_pkey PRIMARY KEY (generation_id);
+
+
+--
+-- Name: platform_image_generations platform_image_generations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_image_generations
+    ADD CONSTRAINT platform_image_generations_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_image_generations platform_image_generations_workspace_id_task_id_request_key_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_image_generations
+    ADD CONSTRAINT platform_image_generations_workspace_id_task_id_request_key_key UNIQUE (workspace_id, task_id, request_key);
+
+
+--
+-- Name: platform_invitation_deliveries platform_invitation_deliveries_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_invitation_deliveries
+    ADD CONSTRAINT platform_invitation_deliveries_pkey PRIMARY KEY (invitation_id);
+
+
+--
+-- Name: platform_invitation_redemptions platform_invitation_redemptions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_invitation_redemptions
+    ADD CONSTRAINT platform_invitation_redemptions_pkey PRIMARY KEY (invitation_id, account_id);
+
+
+--
+-- Name: platform_invitations platform_invitations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_invitations
+    ADD CONSTRAINT platform_invitations_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_invitations platform_invitations_token_hash_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_invitations
+    ADD CONSTRAINT platform_invitations_token_hash_key UNIQUE (token_hash);
+
+
+--
+-- Name: platform_landing_page_settings platform_landing_page_settings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_landing_page_settings
+    ADD CONSTRAINT platform_landing_page_settings_pkey PRIMARY KEY (singleton);
+
+
+--
+-- Name: platform_local_first_run platform_local_first_run_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_local_first_run
+    ADD CONSTRAINT platform_local_first_run_pkey PRIMARY KEY (singleton);
+
+
+--
+-- Name: platform_mail_settings platform_mail_settings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_mail_settings
+    ADD CONSTRAINT platform_mail_settings_pkey PRIMARY KEY (singleton);
+
+
+--
+-- Name: platform_market_onboarding_settings platform_market_onboarding_settings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_market_onboarding_settings
+    ADD CONSTRAINT platform_market_onboarding_settings_pkey PRIMARY KEY (singleton);
+
+
+--
+-- Name: platform_mcp_network_settings platform_mcp_network_settings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_mcp_network_settings
+    ADD CONSTRAINT platform_mcp_network_settings_pkey PRIMARY KEY (singleton);
+
+
+--
+-- Name: platform_members platform_members_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_members
+    ADD CONSTRAINT platform_members_pkey PRIMARY KEY (workspace_id, user_id);
+
+
+--
+-- Name: platform_model_probe_leases platform_model_probe_leases_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_model_probe_leases
+    ADD CONSTRAINT platform_model_probe_leases_pkey PRIMARY KEY (workspace_id, actor_id);
+
+
+--
+-- Name: platform_model_profile_versions platform_model_profile_versions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_model_profile_versions
+    ADD CONSTRAINT platform_model_profile_versions_pkey PRIMARY KEY (profile_id, version);
+
+
+--
+-- Name: platform_model_profiles platform_model_profiles_management_number_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_model_profiles
+    ADD CONSTRAINT platform_model_profiles_management_number_key UNIQUE (management_number);
+
+
+--
+-- Name: platform_model_profiles platform_model_profiles_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_model_profiles
+    ADD CONSTRAINT platform_model_profiles_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_model_profiles platform_model_profiles_workspace_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_model_profiles
+    ADD CONSTRAINT platform_model_profiles_workspace_id_id_key UNIQUE (workspace_id, id);
+
+
+--
+-- Name: platform_model_test_receipts platform_model_test_receipts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_model_test_receipts
+    ADD CONSTRAINT platform_model_test_receipts_pkey PRIMARY KEY (workspace_id, token_hash);
+
+
+--
+-- Name: platform_model_usage platform_model_usage_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_model_usage
+    ADD CONSTRAINT platform_model_usage_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_oauth_app_configs platform_oauth_app_configs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_oauth_app_configs
+    ADD CONSTRAINT platform_oauth_app_configs_pkey PRIMARY KEY (provider, purpose);
+
+
+--
+-- Name: platform_plugin_authorizations platform_plugin_authorizations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_plugin_authorizations
+    ADD CONSTRAINT platform_plugin_authorizations_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_plugin_authorizations platform_plugin_authorizations_workspace_id_plugin_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_plugin_authorizations
+    ADD CONSTRAINT platform_plugin_authorizations_workspace_id_plugin_id_id_key UNIQUE (workspace_id, plugin_id, id);
+
+
+--
+-- Name: platform_plugin_oauth_attempts platform_plugin_oauth_attempts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_plugin_oauth_attempts
+    ADD CONSTRAINT platform_plugin_oauth_attempts_pkey PRIMARY KEY (state_hash);
+
+
+--
+-- Name: platform_plugin_oauth_clients platform_plugin_oauth_clients_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_plugin_oauth_clients
+    ADD CONSTRAINT platform_plugin_oauth_clients_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_plugin_versions platform_plugin_versions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_plugin_versions
+    ADD CONSTRAINT platform_plugin_versions_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_plugin_versions platform_plugin_versions_plugin_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_plugin_versions
+    ADD CONSTRAINT platform_plugin_versions_plugin_id_id_key UNIQUE (plugin_id, id);
+
+
+--
+-- Name: platform_plugin_versions platform_plugin_versions_plugin_id_version_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_plugin_versions
+    ADD CONSTRAINT platform_plugin_versions_plugin_id_version_key UNIQUE (plugin_id, version);
+
+
+--
+-- Name: platform_plugin_versions platform_plugin_versions_workspace_id_plugin_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_plugin_versions
+    ADD CONSTRAINT platform_plugin_versions_workspace_id_plugin_id_id_key UNIQUE (workspace_id, plugin_id, id);
+
+
+--
+-- Name: platform_plugin_versions platform_plugin_versions_workspace_id_plugin_id_version_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_plugin_versions
+    ADD CONSTRAINT platform_plugin_versions_workspace_id_plugin_id_version_key UNIQUE (workspace_id, plugin_id, version);
+
+
+--
+-- Name: platform_plugins platform_plugins_builtin_key_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_plugins
+    ADD CONSTRAINT platform_plugins_builtin_key_key UNIQUE (builtin_key);
+
+
+--
+-- Name: platform_plugins platform_plugins_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_plugins
+    ADD CONSTRAINT platform_plugins_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_plugins platform_plugins_workspace_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_plugins
+    ADD CONSTRAINT platform_plugins_workspace_id_id_key UNIQUE (workspace_id, id);
+
+
+--
+-- Name: platform_proxy_models platform_proxy_models_management_number_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_proxy_models
+    ADD CONSTRAINT platform_proxy_models_management_number_key UNIQUE (management_number);
+
+
+--
+-- Name: platform_proxy_models platform_proxy_models_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_proxy_models
+    ADD CONSTRAINT platform_proxy_models_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_rate_limits platform_rate_limits_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_rate_limits
+    ADD CONSTRAINT platform_rate_limits_pkey PRIMARY KEY (key);
+
+
+--
+-- Name: platform_referral_attributions platform_referral_attributions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_referral_attributions
+    ADD CONSTRAINT platform_referral_attributions_pkey PRIMARY KEY (new_account_id);
+
+
+--
+-- Name: platform_referral_links platform_referral_links_inviter_account_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_referral_links
+    ADD CONSTRAINT platform_referral_links_inviter_account_id_key UNIQUE (inviter_account_id);
+
+
+--
+-- Name: platform_referral_links platform_referral_links_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_referral_links
+    ADD CONSTRAINT platform_referral_links_pkey PRIMARY KEY (code);
+
+
+--
+-- Name: platform_removed_members platform_removed_members_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_removed_members
+    ADD CONSTRAINT platform_removed_members_pkey PRIMARY KEY (workspace_id, account_id);
+
+
+--
+-- Name: platform_sessions platform_sessions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_sessions
+    ADD CONSTRAINT platform_sessions_pkey PRIMARY KEY (token_hash);
+
+
+--
+-- Name: platform_site_settings platform_site_settings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_site_settings
+    ADD CONSTRAINT platform_site_settings_pkey PRIMARY KEY (singleton);
+
+
+--
+-- Name: platform_skill_imports platform_skill_imports_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_skill_imports
+    ADD CONSTRAINT platform_skill_imports_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_skill_versions platform_skill_versions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_skill_versions
+    ADD CONSTRAINT platform_skill_versions_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_skill_versions platform_skill_versions_skill_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_skill_versions
+    ADD CONSTRAINT platform_skill_versions_skill_id_id_key UNIQUE (skill_id, id);
+
+
+--
+-- Name: platform_skill_versions platform_skill_versions_skill_id_sequence_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_skill_versions
+    ADD CONSTRAINT platform_skill_versions_skill_id_sequence_key UNIQUE (skill_id, sequence);
+
+
+--
+-- Name: platform_skill_versions platform_skill_versions_workspace_id_skill_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_skill_versions
+    ADD CONSTRAINT platform_skill_versions_workspace_id_skill_id_id_key UNIQUE (workspace_id, skill_id, id);
+
+
+--
+-- Name: platform_skill_versions platform_skill_versions_workspace_id_skill_id_sequence_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_skill_versions
+    ADD CONSTRAINT platform_skill_versions_workspace_id_skill_id_sequence_key UNIQUE (workspace_id, skill_id, sequence);
+
+
+--
+-- Name: platform_skills platform_skills_builtin_key_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_skills
+    ADD CONSTRAINT platform_skills_builtin_key_key UNIQUE (builtin_key);
+
+
+--
+-- Name: platform_skills platform_skills_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_skills
+    ADD CONSTRAINT platform_skills_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_skills platform_skills_workspace_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_skills
+    ADD CONSTRAINT platform_skills_workspace_id_id_key UNIQUE (workspace_id, id);
+
+
+--
+-- Name: platform_task_link_settings platform_task_link_settings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_task_link_settings
+    ADD CONSTRAINT platform_task_link_settings_pkey PRIMARY KEY (singleton);
+
+
+--
+-- Name: platform_template_catalog_state platform_template_catalog_state_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_template_catalog_state
+    ADD CONSTRAINT platform_template_catalog_state_pkey PRIMARY KEY (singleton);
+
+
+--
+-- Name: platform_timezone_settings platform_timezone_settings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_timezone_settings
+    ADD CONSTRAINT platform_timezone_settings_pkey PRIMARY KEY (singleton);
+
+
+--
+-- Name: platform_video_generation_configs platform_video_generation_configs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_video_generation_configs
+    ADD CONSTRAINT platform_video_generation_configs_pkey PRIMARY KEY (plugin_id, version);
+
+
+--
+-- Name: platform_video_generations platform_video_generations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_video_generations
+    ADD CONSTRAINT platform_video_generations_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_video_generations platform_video_generations_workspace_id_task_id_request_key_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_video_generations
+    ADD CONSTRAINT platform_video_generations_workspace_id_task_id_request_key_key UNIQUE (workspace_id, task_id, request_key);
+
+
+--
+-- Name: platform_web_group_agents platform_web_group_agents_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_web_group_agents
+    ADD CONSTRAINT platform_web_group_agents_pkey PRIMARY KEY (group_id, agent_id);
+
+
+--
+-- Name: platform_web_group_members platform_web_group_members_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_web_group_members
+    ADD CONSTRAINT platform_web_group_members_pkey PRIMARY KEY (group_id, user_id);
+
+
+--
+-- Name: platform_web_groups platform_web_groups_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_web_groups
+    ADD CONSTRAINT platform_web_groups_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_web_groups platform_web_groups_workspace_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_web_groups
+    ADD CONSTRAINT platform_web_groups_workspace_id_id_key UNIQUE (workspace_id, id);
+
+
+--
+-- Name: platform_wechat_draft_settings platform_wechat_draft_settings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_wechat_draft_settings
+    ADD CONSTRAINT platform_wechat_draft_settings_pkey PRIMARY KEY (singleton);
+
+
+--
+-- Name: platform_wechat_employee_accounts platform_wechat_employee_accou_workspace_id_agent_id_app_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_wechat_employee_accounts
+    ADD CONSTRAINT platform_wechat_employee_accou_workspace_id_agent_id_app_id_key UNIQUE (workspace_id, agent_id, app_id);
+
+
+--
+-- Name: platform_wechat_employee_accounts platform_wechat_employee_accounts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_wechat_employee_accounts
+    ADD CONSTRAINT platform_wechat_employee_accounts_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_wechat_employee_accounts platform_wechat_employee_accounts_workspace_id_agent_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_wechat_employee_accounts
+    ADD CONSTRAINT platform_wechat_employee_accounts_workspace_id_agent_id_id_key UNIQUE (workspace_id, agent_id, id);
+
+
+--
+-- Name: platform_wechat_package_bindings platform_wechat_package_bindings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_wechat_package_bindings
+    ADD CONSTRAINT platform_wechat_package_bindings_pkey PRIMARY KEY (package_id, binding_id);
+
+
+--
+-- Name: platform_wecom_contacts platform_wecom_contacts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_wecom_contacts
+    ADD CONSTRAINT platform_wecom_contacts_pkey PRIMARY KEY (binding_id, identity_epoch, connection_generation, search_user_id);
+
+
+--
+-- Name: platform_wecom_control_events platform_wecom_control_events_binding_id_identity_epoch_pro_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_wecom_control_events
+    ADD CONSTRAINT platform_wecom_control_events_binding_id_identity_epoch_pro_key UNIQUE (binding_id, identity_epoch, provider_message_id);
+
+
+--
+-- Name: platform_wecom_control_events platform_wecom_control_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_wecom_control_events
+    ADD CONSTRAINT platform_wecom_control_events_pkey PRIMARY KEY (binding_id, identity_epoch, provider_event_id);
+
+
+--
+-- Name: platform_wecom_group_refresh_jobs platform_wecom_group_refresh_jobs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_wecom_group_refresh_jobs
+    ADD CONSTRAINT platform_wecom_group_refresh_jobs_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_wecom_identity_mappings platform_wecom_identity_mappi_binding_id_identity_epoch_con_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_wecom_identity_mappings
+    ADD CONSTRAINT platform_wecom_identity_mappi_binding_id_identity_epoch_con_key UNIQUE (binding_id, identity_epoch, connection_generation, callback_user_id);
+
+
+--
+-- Name: platform_wecom_identity_mappings platform_wecom_identity_mappings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_wecom_identity_mappings
+    ADD CONSTRAINT platform_wecom_identity_mappings_pkey PRIMARY KEY (binding_id, identity_epoch, connection_generation, search_user_id);
+
+
+--
+-- Name: platform_wecom_verification_attempts platform_wecom_verification_attempts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_wecom_verification_attempts
+    ADD CONSTRAINT platform_wecom_verification_attempts_pkey PRIMARY KEY (binding_id, sender_id, window_start);
+
+
+--
+-- Name: platform_wecom_verifications platform_wecom_verifications_code_hash_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_wecom_verifications
+    ADD CONSTRAINT platform_wecom_verifications_code_hash_key UNIQUE (code_hash);
+
+
+--
+-- Name: platform_wecom_verifications platform_wecom_verifications_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_wecom_verifications
+    ADD CONSTRAINT platform_wecom_verifications_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_work_receivers platform_work_receivers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_work_receivers
+    ADD CONSTRAINT platform_work_receivers_pkey PRIMARY KEY (agent_id);
+
+
+--
+-- Name: platform_workspace_mcp_events platform_workspace_mcp_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_workspace_mcp_events
+    ADD CONSTRAINT platform_workspace_mcp_events_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_workspace_mcp_links platform_workspace_mcp_links_actor_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_workspace_mcp_links
+    ADD CONSTRAINT platform_workspace_mcp_links_actor_id_key UNIQUE (actor_id);
+
+
+--
+-- Name: platform_workspace_mcp_links platform_workspace_mcp_links_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_workspace_mcp_links
+    ADD CONSTRAINT platform_workspace_mcp_links_pkey PRIMARY KEY (workspace_id);
+
+
+--
+-- Name: platform_workspace_mcp_links platform_workspace_mcp_links_token_hash_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_workspace_mcp_links
+    ADD CONSTRAINT platform_workspace_mcp_links_token_hash_key UNIQUE (token_hash);
+
+
+--
+-- Name: platform_workspaces platform_workspaces_personal_owner_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_workspaces
+    ADD CONSTRAINT platform_workspaces_personal_owner_id_key UNIQUE (personal_owner_id);
+
+
+--
+-- Name: platform_workspaces platform_workspaces_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_workspaces
+    ADD CONSTRAINT platform_workspaces_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_xiaohongshu_employee_bindings platform_xiaohongshu_employee_bind_workspace_id_agent_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_xiaohongshu_employee_bindings
+    ADD CONSTRAINT platform_xiaohongshu_employee_bind_workspace_id_agent_id_id_key UNIQUE (workspace_id, agent_id, id);
+
+
+--
+-- Name: platform_xiaohongshu_employee_bindings platform_xiaohongshu_employee_bindings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_xiaohongshu_employee_bindings
+    ADD CONSTRAINT platform_xiaohongshu_employee_bindings_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: platform_xiaohongshu_employee_bindings platform_xiaohongshu_employee_workspace_id_agent_id_account_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_xiaohongshu_employee_bindings
+    ADD CONSTRAINT platform_xiaohongshu_employee_workspace_id_agent_id_account_key UNIQUE (workspace_id, agent_id, account_id);
+
+
+--
+-- Name: platform_xiaohongshu_package_bindings platform_xiaohongshu_package_bindings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_xiaohongshu_package_bindings
+    ADD CONSTRAINT platform_xiaohongshu_package_bindings_pkey PRIMARY KEY (package_id, binding_id);
+
+
+--
+-- Name: platform_xiaohongshu_scan_drafts platform_xiaohongshu_scan_drafts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_xiaohongshu_scan_drafts
+    ADD CONSTRAINT platform_xiaohongshu_scan_drafts_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: manager_capability_calls_session; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_capability_calls_session ON manager_capability_calls USING btree (workspace_id, session_id, created_at, id);
+
+
+--
+-- Name: manager_capability_calls_unfinished; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_capability_calls_unfinished ON manager_capability_calls USING btree (session_id) WHERE (status = 'authorized'::text);
+
+
+--
+-- Name: manager_card_artifact_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_card_artifact_id ON manager_task_card_artifacts USING btree (artifact_id);
+
+
+--
+-- Name: manager_card_edition_inputs; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_card_edition_inputs ON manager_task_card_inputs USING btree (task_id, edition, input_id);
+
+
+--
+-- Name: manager_channel_conversation_unique; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX manager_channel_conversation_unique ON manager_conversations USING btree (channel_binding_id, channel_identity_epoch, channel_tenant_id, channel_chat_type, external_chat_id, channel_thread_id) WHERE (channel_binding_id IS NOT NULL);
+
+
+--
+-- Name: manager_channel_deliveries_pending; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_channel_deliveries_pending ON manager_channel_deliveries USING btree (status, created_at);
+
+
+--
+-- Name: manager_channel_delivery_queries; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_channel_delivery_queries ON manager_channel_deliveries USING btree (next_query_at, id) WHERE ((status = ANY (ARRAY['accepted'::text, 'unknown'::text])) AND (provider_request_id IS NOT NULL));
+
+
+--
+-- Name: manager_channel_groups_pending; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_channel_groups_pending ON manager_channel_groups USING btree (retry_at) WHERE (state = 'pending'::text);
+
+
+--
+-- Name: manager_channel_inbox_conversation_pending; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_channel_inbox_conversation_pending ON manager_channel_inbox USING btree (binding_id, identity_epoch, external_tenant_id, external_chat_id, chat_type, thread_id, created_at, id) WHERE (status = ANY (ARRAY['pending'::text, 'processing'::text, 'history'::text]));
+
+
+--
+-- Name: manager_channel_inbox_pending; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_channel_inbox_pending ON manager_channel_inbox USING btree (status, created_at);
+
+
+--
+-- Name: manager_channel_reaction_ready_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_channel_reaction_ready_idx ON manager_channel_inbox USING btree (reaction_ready_at, id) WHERE ((reaction_ready_at IS NOT NULL) AND (reaction_claim_token IS NULL));
+
+
+--
+-- Name: manager_chat_intermediate_by_turn; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_chat_intermediate_by_turn ON manager_chat_intermediate_replies USING btree (turn_id);
+
+
+--
+-- Name: manager_chat_intermediate_pending; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_chat_intermediate_pending ON manager_chat_intermediate_replies USING btree (web_group, created_at, message_id);
+
+
+--
+-- Name: manager_chat_schedules_due; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_chat_schedules_due ON manager_chat_schedules USING btree (next_due, id) WHERE (status = 'active'::text);
+
+
+--
+-- Name: manager_chat_schedules_owner; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_chat_schedules_owner ON manager_chat_schedules USING btree (workspace_id, source_session_id, actor_id, created_at DESC, id DESC);
+
+
+--
+-- Name: manager_chat_unique; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX manager_chat_unique ON manager_sessions USING btree (conversation_id) WHERE (mode = 'chat'::text);
+
+
+--
+-- Name: manager_confirmation_answer; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX manager_confirmation_answer ON manager_inputs USING btree (session_id, confirmation_request_id) WHERE (confirmation_request_id IS NOT NULL);
+
+
+--
+-- Name: manager_conversations_list; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_conversations_list ON manager_conversations USING btree (workspace_id, COALESCE(last_message_at, created_at) DESC, id DESC) WHERE ((web_group_id IS NULL) AND (channel_binding_id IS NULL));
+
+
+--
+-- Name: manager_group_history_pending; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_group_history_pending ON manager_group_history_queries USING btree (status, created_at);
+
+
+--
+-- Name: manager_history_self_grant_unique; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX manager_history_self_grant_unique ON manager_group_history_grants USING btree (input_id) WHERE (grant_kind = 'self'::text);
+
+
+--
+-- Name: manager_human_answer_channel_inbox; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_human_answer_channel_inbox ON manager_human_requests USING btree (answer_channel_inbox_id) WHERE (answer_channel_inbox_id IS NOT NULL);
+
+
+--
+-- Name: manager_human_card_refresh_pending; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_human_card_refresh_pending ON manager_human_notices USING btree (sent_at, id) WHERE ((status = 'sent'::text) AND (provider = ANY (ARRAY['feishu'::text, 'dingtalk'::text])) AND ((receipt ->> 'human_confirmation_card'::text) = 'true'::text) AND (card_refresh_attempts < 3) AND ((card_refresh_result IS NULL) OR (card_refresh_result = 'unknown'::text)));
+
+
+--
+-- Name: manager_human_dm_context_pending; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_human_dm_context_pending ON manager_human_dm_context USING btree (conversation_id, created_at, source_id) WHERE (input_id IS NULL);
+
+
+--
+-- Name: manager_human_notices_pending; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_human_notices_pending ON manager_human_notices USING btree (created_at, id) WHERE (status = ANY (ARRAY['pending'::text, 'leased'::text, 'sending'::text, 'accepted'::text]));
+
+
+--
+-- Name: manager_human_notices_quote; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_human_notices_quote ON manager_human_notices USING btree (binding_id, provider_chat_id, provider_message_id) WHERE ((status = 'sent'::text) AND (provider_chat_id IS NOT NULL) AND (provider_message_id IS NOT NULL));
+
+
+--
+-- Name: manager_human_rejection_notices_pending; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_human_rejection_notices_pending ON manager_human_rejection_notices USING btree (created_at, request_id) WHERE (outcome IS NULL);
+
+
+--
+-- Name: manager_human_request_original_turn; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX manager_human_request_original_turn ON manager_human_requests USING btree (turn_id) WHERE (replaces_request_id IS NULL);
+
+
+--
+-- Name: manager_human_request_source_turn; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_human_request_source_turn ON manager_human_requests USING btree (turn_id);
+
+
+--
+-- Name: manager_human_requests_active; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX manager_human_requests_active ON manager_human_requests USING btree (session_id) WHERE ((card_task_id IS NULL) AND (state = ANY (ARRAY['preparing'::text, 'pending'::text, 'blocked'::text])));
+
+
+--
+-- Name: manager_human_requests_active_card; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX manager_human_requests_active_card ON manager_human_requests USING btree (card_task_id) WHERE ((card_task_id IS NOT NULL) AND (card_gate_released_at IS NULL) AND (state = ANY (ARRAY['preparing'::text, 'pending'::text, 'blocked'::text, 'revised'::text])));
+
+
+--
+-- Name: manager_human_requests_recipient; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_human_requests_recipient ON manager_human_requests USING btree (workspace_id, ((recipient ->> 'provider'::text)), ((recipient ->> 'external_id'::text)), created_at DESC, id DESC) WHERE (state = 'pending'::text);
+
+
+--
+-- Name: manager_human_response_operations_request; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_human_response_operations_request ON manager_human_response_operations USING btree (request_id);
+
+
+--
+-- Name: manager_inputs_batch_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_inputs_batch_idx ON manager_inputs USING btree (batch_input_id) WHERE (batch_input_id IS NOT NULL);
+
+
+--
+-- Name: manager_inputs_delegated_source_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_inputs_delegated_source_idx ON manager_inputs USING btree (delegated_from_input_id) WHERE (delegated_from_input_id IS NOT NULL);
+
+
+--
+-- Name: manager_inputs_queued; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_inputs_queued ON manager_inputs USING btree (session_id, seq) WHERE (status = 'queued'::text);
+
+
+--
+-- Name: manager_one_active_turn; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX manager_one_active_turn ON manager_turns USING btree (session_id) WHERE (status = ANY (ARRAY['running'::text, 'stopping'::text]));
+
+
+--
+-- Name: manager_process_completion_due; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_process_completion_due ON manager_process_completions USING btree (next_attempt_at, session_id, process_id) WHERE (next_attempt_at IS NOT NULL);
+
+
+--
+-- Name: manager_process_completion_input; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX manager_process_completion_input ON manager_inputs USING btree (session_id, process_completion_id) WHERE (process_completion_id IS NOT NULL);
+
+
+--
+-- Name: manager_report_candidates; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_report_candidates ON manager_inputs USING btree (finished_at, id) WHERE (report_enabled AND (status = ANY (ARRAY['processed'::text, 'canceled'::text, 'rejected'::text])));
+
+
+--
+-- Name: manager_sessions_current_task; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX manager_sessions_current_task ON manager_sessions USING btree (task_id) WHERE (card_released_at IS NULL);
+
+
+--
+-- Name: manager_sessions_list; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_sessions_list ON manager_sessions USING btree (workspace_id, created_at DESC, id DESC);
+
+
+--
+-- Name: manager_sessions_waiting; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_sessions_waiting ON manager_sessions USING btree (id) WHERE (required_actions <> '[]'::jsonb);
+
+
+--
+-- Name: manager_task_card_comments_order; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_task_card_comments_order ON manager_task_card_comments USING btree (task_id, created_at DESC, id DESC);
+
+
+--
+-- Name: manager_task_card_handoff_history; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_task_card_handoff_history ON manager_task_card_handoffs USING btree (task_id, created_at, id);
+
+
+--
+-- Name: manager_task_card_pending_handoff; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX manager_task_card_pending_handoff ON manager_task_card_handoffs USING btree (task_id) WHERE (state = ANY (ARRAY['preparing'::text, 'safe'::text]));
+
+
+--
+-- Name: manager_task_card_request; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX manager_task_card_request ON manager_tasks USING btree (source_chat_input_id, card_key) WHERE (card_key IS NOT NULL);
+
+
+--
+-- Name: manager_task_detail_delivery_context; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_task_detail_delivery_context ON manager_task_detail_deliveries USING btree (delivery_id) WHERE (context_settled_at IS NULL);
+
+
+--
+-- Name: manager_task_detail_delivery_source; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_task_detail_delivery_source ON manager_task_detail_deliveries USING btree (source_input_id);
+
+
+--
+-- Name: manager_task_detail_grants_expiry_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_task_detail_grants_expiry_idx ON manager_task_detail_grants USING btree (expires_at) WHERE (revoked_at IS NULL);
+
+
+--
+-- Name: manager_task_detail_grants_session_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_task_detail_grants_session_idx ON manager_task_detail_grants USING btree (session_id, expires_at);
+
+
+--
+-- Name: manager_task_handoff_space_unique; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX manager_task_handoff_space_unique ON manager_tasks USING btree (handoff_task_space_id) WHERE (handoff_task_space_id IS NOT NULL);
+
+
+--
+-- Name: manager_task_progress_latest_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_task_progress_latest_idx ON manager_session_events USING btree (session_id, ((event ->> 'turn_id'::text)), seq DESC) WHERE ((event ->> 'type'::text) = 'task.progress_updated'::text);
+
+
+--
+-- Name: manager_task_progress_plan_version_ux; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX manager_task_progress_plan_version_ux ON manager_session_events USING btree (session_id, ((event ->> 'turn_id'::text)), ((event ->> 'plan_version'::text))) WHERE (((event ->> 'type'::text) = 'task.progress_updated'::text) AND ((event ->> 'source'::text) = 'agent'::text));
+
+
+--
+-- Name: manager_task_reports_received; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_task_reports_received ON manager_task_reports USING btree (created_at, id) WHERE (status = 'received'::text);
+
+
+--
+-- Name: manager_task_space_sessions; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_task_space_sessions ON manager_sessions USING btree (task_space_id, created_at, id) WHERE (task_space_id IS NOT NULL);
+
+
+--
+-- Name: manager_tasks_conversation_created_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_tasks_conversation_created_idx ON manager_tasks USING btree (workspace_id, conversation_id, created_at DESC, id DESC);
+
+
+--
+-- Name: manager_tasks_workspace_created_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_tasks_workspace_created_idx ON manager_tasks USING btree (workspace_id, created_at DESC, id DESC);
+
+
+--
+-- Name: manager_trigger_event_digest; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_trigger_event_digest ON manager_trigger_events USING btree (trigger_id, body_hash, received_at DESC);
+
+
+--
+-- Name: manager_trigger_event_history; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_trigger_event_history ON manager_trigger_events USING btree (trigger_id, received_at DESC, id DESC);
+
+
+--
+-- Name: manager_trigger_notifications_pending; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_trigger_notifications_pending ON manager_trigger_notifications USING btree (status, created_at, id);
+
+
+--
+-- Name: manager_trigger_schedule_due; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_trigger_schedule_due ON manager_triggers USING btree (next_due, id) WHERE (enabled AND (kind = 'schedule'::text));
+
+
+--
+-- Name: manager_video_card_edition; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_video_card_edition ON platform_video_generations USING btree (card_task_id, card_edition) WHERE (card_task_id IS NOT NULL);
+
+
+--
+-- Name: manager_video_completion_input; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX manager_video_completion_input ON manager_inputs USING btree (video_generation_id) WHERE (video_generation_id IS NOT NULL);
+
+
+--
+-- Name: manager_web_attachment_pending_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_web_attachment_pending_idx ON manager_web_attachments USING btree (workspace_id, conversation_id, actor_id, expires_at) WHERE (status = 'downloading'::text);
+
+
+--
+-- Name: manager_web_direct_unique; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX manager_web_direct_unique ON manager_conversations USING btree (workspace_id, agent_id, web_user_id) WHERE ((web_user_id IS NOT NULL) AND (NOT workspace_mcp));
+
+
+--
+-- Name: manager_web_group_agent_context; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX manager_web_group_agent_context ON manager_conversations USING btree (web_group_id, agent_id, web_group_epoch, web_group_agent_epoch) WHERE (web_group_id IS NOT NULL);
+
+
+--
+-- Name: manager_web_group_pending; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_web_group_pending ON manager_web_group_inbox USING btree (group_id, agent_id, message_seq) WHERE (status = 'pending'::text);
+
+
+--
+-- Name: manager_web_reply_artifacts_file; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_web_reply_artifacts_file ON manager_web_reply_artifacts USING btree (artifact_id, chat_turn_id);
+
+
+--
+-- Name: manager_work_board; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_work_board ON manager_work_items USING btree (workspace_id, created_at DESC, id DESC);
+
+
+--
+-- Name: manager_work_boundaries_safe; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_work_boundaries_safe ON manager_work_boundaries USING btree (id) WHERE (state = 'safe'::text);
+
+
+--
+-- Name: manager_work_boundaries_session; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_work_boundaries_session ON manager_work_boundaries USING btree (session_id, state);
+
+
+--
+-- Name: manager_work_events_history; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_work_events_history ON manager_work_events USING btree (work_item_id, id);
+
+
+--
+-- Name: manager_work_events_pending; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_work_events_pending ON manager_work_events USING btree (id) WHERE (notify AND (notified_at IS NULL));
+
+
+--
+-- Name: manager_work_events_terminal; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX manager_work_events_terminal ON manager_work_events USING btree (turn_id) WHERE ((turn_id IS NOT NULL) AND (kind = ANY (ARRAY['completed'::text, 'failed'::text])));
+
+
+--
+-- Name: manager_work_first_input; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX manager_work_first_input ON manager_inputs USING btree (work_assignment_id) WHERE (source_kind = 'work_item_assignment'::text);
+
+
+--
+-- Name: manager_work_items_active_root; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX manager_work_items_active_root ON manager_work_items USING btree (root_session_id) WHERE (status = ANY (ARRAY['working'::text, 'awaiting_acceptance'::text, 'blocked'::text]));
+
+
+--
+-- Name: platform_agent_model_keys_payer; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_agent_model_keys_payer ON platform_agent_model_keys USING btree (payer_account_id, workspace_id);
+
+
+--
+-- Name: platform_agent_templates_market_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_agent_templates_market_idx ON platform_agent_templates USING btree (scope, owner_workspace_id, is_listed, recommended_rank DESC, id);
+
+
+--
+-- Name: platform_agents_template_source_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_agents_template_source_idx ON platform_agents USING btree (source_agent_template_version_id) WHERE (source_agent_template_version_id IS NOT NULL);
+
+
+--
+-- Name: platform_agents_workspace_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_agents_workspace_idx ON platform_agents USING btree (workspace_id, created_at DESC, id DESC);
+
+
+--
+-- Name: platform_assistant_package_unique; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX platform_assistant_package_unique ON platform_capability_packages USING btree (agent_id, assistant_tool_set) WHERE (assistant_tool_set IS NOT NULL);
+
+
+--
+-- Name: platform_assistant_provisioning_due; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_assistant_provisioning_due ON platform_assistant_provisioning USING btree (next_attempt_at, workspace_id) WHERE (status = 'pending'::text);
+
+
+--
+-- Name: platform_capability_package_plugins_usage; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_capability_package_plugins_usage ON platform_capability_package_plugins USING btree (workspace_id, plugin_id, package_id);
+
+
+--
+-- Name: platform_capability_package_skills_usage; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_capability_package_skills_usage ON platform_capability_package_skills USING btree (workspace_id, skill_id, package_id);
+
+
+--
+-- Name: platform_credit_ledger_account; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_credit_ledger_account ON platform_credit_ledger USING btree (account_id, created_at DESC, id DESC);
+
+
+--
+-- Name: platform_credit_ledger_agent; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_credit_ledger_agent ON platform_credit_ledger USING btree (account_id, agent_id, created_at DESC, id DESC);
+
+
+--
+-- Name: platform_dingtalk_registrations_active; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX platform_dingtalk_registrations_active ON platform_dingtalk_registrations USING btree (workspace_id, agent_id) WHERE (state = ANY (ARRAY['starting'::text, 'awaiting_confirmation'::text, 'polling'::text, 'ready'::text]));
+
+
+--
+-- Name: platform_dingtalk_registrations_latest; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_dingtalk_registrations_latest ON platform_dingtalk_registrations USING btree (workspace_id, agent_id, actor_id, created_at DESC, id DESC);
+
+
+--
+-- Name: platform_directory_departments_parent; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_directory_departments_parent ON platform_channel_directory_departments USING btree (binding_id, parent_id, department_id);
+
+
+--
+-- Name: platform_directory_users_memberships; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_directory_users_memberships ON platform_channel_directory_users USING gin (department_ids);
+
+
+--
+-- Name: platform_directory_users_name; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_directory_users_name ON platform_channel_directory_users USING btree (binding_id, lower(display_name), user_id);
+
+
+--
+-- Name: platform_email_challenges_email_purpose; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_email_challenges_email_purpose ON platform_email_challenges USING btree (email, purpose, created_at DESC);
+
+
+--
+-- Name: platform_feishu_permission_checks_due; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_feishu_permission_checks_due ON platform_feishu_permission_checks USING btree (next_check_at, binding_id);
+
+
+--
+-- Name: platform_feishu_registrations_active; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX platform_feishu_registrations_active ON platform_feishu_registrations USING btree (workspace_id, agent_id) WHERE (state = ANY (ARRAY['starting'::text, 'awaiting_confirmation'::text, 'polling'::text, 'credentials_saved'::text, 'checking'::text, 'needs_attention'::text]));
+
+
+--
+-- Name: platform_feishu_registrations_latest; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_feishu_registrations_latest ON platform_feishu_registrations USING btree (workspace_id, agent_id, actor_id, created_at DESC, id DESC);
+
+
+--
+-- Name: platform_group_sharing_policies_employee; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_group_sharing_policies_employee ON platform_group_sharing_policies USING btree (workspace_id, agent_id, id);
+
+
+--
+-- Name: platform_group_sharing_policy_events_policy; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_group_sharing_policy_events_policy ON platform_group_sharing_policy_events USING btree (policy_id, version);
+
+
+--
+-- Name: platform_image_chat_request; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX platform_image_chat_request ON platform_image_generations USING btree (input_id, request_key) WHERE (task_id IS NULL);
+
+
+--
+-- Name: platform_images_payer; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_images_payer ON platform_image_generations USING btree (payer_account_id, started_at DESC, id DESC);
+
+
+--
+-- Name: platform_images_pending; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_images_pending ON platform_image_generations USING btree (deadline_at, id) WHERE (billing_status = 'pending'::text);
+
+
+--
+-- Name: platform_images_quota; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_images_quota ON platform_image_generations USING btree (workspace_id, quota_date, generation_status);
+
+
+--
+-- Name: platform_images_running; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_images_running ON platform_image_generations USING btree (id) WHERE (generation_status = ANY (ARRAY['admitted'::text, 'dispatched'::text]));
+
+
+--
+-- Name: platform_invitation_delivery_lease; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_invitation_delivery_lease ON platform_invitation_deliveries USING btree (lease_until) WHERE (status = 'sending'::text);
+
+
+--
+-- Name: platform_invitation_delivery_pending; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_invitation_delivery_pending ON platform_invitation_deliveries USING btree (created_at, invitation_id) WHERE (status = 'pending'::text);
+
+
+--
+-- Name: platform_invitation_shared_recipient; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX platform_invitation_shared_recipient ON platform_invitations USING btree (shared_token_hash, email) WHERE (shared_token_hash IS NOT NULL);
+
+
+--
+-- Name: platform_invitations_workspace_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_invitations_workspace_idx ON platform_invitations USING btree (workspace_id, created_at DESC, id DESC);
+
+
+--
+-- Name: platform_ledger_image_charge; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX platform_ledger_image_charge ON platform_credit_ledger USING btree (image_generation_id) WHERE (image_generation_id IS NOT NULL);
+
+
+--
+-- Name: platform_ledger_video_charge; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX platform_ledger_video_charge ON platform_credit_ledger USING btree (video_generation_id) WHERE (video_generation_id IS NOT NULL);
+
+
+--
+-- Name: platform_members_one_owner_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX platform_members_one_owner_idx ON platform_members USING btree (workspace_id) WHERE (role = 'owner'::text);
+
+
+--
+-- Name: platform_members_user_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_members_user_idx ON platform_members USING btree (user_id, workspace_id) WHERE (status = 'active'::text);
+
+
+--
+-- Name: platform_model_probe_leases_expiry_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_model_probe_leases_expiry_idx ON platform_model_probe_leases USING btree (expires_at);
+
+
+--
+-- Name: platform_model_profiles_default_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX platform_model_profiles_default_idx ON platform_model_profiles USING btree (workspace_id) WHERE is_default;
+
+
+--
+-- Name: platform_model_profiles_workspace_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_model_profiles_workspace_idx ON platform_model_profiles USING btree (workspace_id, created_at DESC, id DESC);
+
+
+--
+-- Name: platform_model_test_receipts_expiry_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_model_test_receipts_expiry_idx ON platform_model_test_receipts USING btree (expires_at);
+
+
+--
+-- Name: platform_model_usage_agent; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_model_usage_agent ON platform_model_usage USING btree (agent_id, started_at DESC, id DESC);
+
+
+--
+-- Name: platform_model_usage_payer; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_model_usage_payer ON platform_model_usage USING btree (payer_account_id, started_at DESC, id DESC);
+
+
+--
+-- Name: platform_model_usage_pending; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_model_usage_pending ON platform_model_usage USING btree (status, deadline_at, id) WHERE (status = ANY (ARRAY['running'::text, 'usage_recorded'::text]));
+
+
+--
+-- Name: platform_package_source_key_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX platform_package_source_key_idx ON platform_capability_packages USING btree (agent_id, source_package_key) WHERE (source_package_key IS NOT NULL);
+
+
+--
+-- Name: platform_packages_employee_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_packages_employee_idx ON platform_capability_packages USING btree (workspace_id, agent_id, created_at DESC, id DESC);
+
+
+--
+-- Name: platform_plugins_list_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_plugins_list_idx ON platform_plugins USING btree (workspace_id, created_at DESC, id DESC);
+
+
+--
+-- Name: platform_proxy_models_default; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX platform_proxy_models_default ON platform_proxy_models USING btree (is_default) WHERE is_default;
+
+
+--
+-- Name: platform_referral_attributions_code; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_referral_attributions_code ON platform_referral_attributions USING btree (referral_code);
+
+
+--
+-- Name: platform_sessions_account; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_sessions_account ON platform_sessions USING btree (account_id);
+
+
+--
+-- Name: platform_skill_imports_owner_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_skill_imports_owner_idx ON platform_skill_imports USING btree (workspace_id, actor_id, expires_at);
+
+
+--
+-- Name: platform_skills_list_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_skills_list_idx ON platform_skills USING btree (workspace_id, created_at DESC, id DESC);
+
+
+--
+-- Name: platform_video_chat_request; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX platform_video_chat_request ON platform_video_generations USING btree (input_id, request_key) WHERE (task_id IS NULL);
+
+
+--
+-- Name: platform_videos_inflight; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_videos_inflight ON platform_video_generations USING btree (id) WHERE (status = ANY (ARRAY['submitting'::text, 'queued'::text, 'in_progress'::text, 'saving'::text]));
+
+
+--
+-- Name: platform_videos_pending; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_videos_pending ON platform_video_generations USING btree (next_check_at, id) WHERE (NOT notified);
+
+
+--
+-- Name: platform_videos_quota; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_videos_quota ON platform_video_generations USING btree (workspace_id, quota_date, status);
+
+
+--
+-- Name: platform_videos_task_started; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_videos_task_started ON platform_video_generations USING btree (task_id, started_at DESC, id DESC);
+
+
+--
+-- Name: platform_web_group_one_owner; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX platform_web_group_one_owner ON platform_web_group_members USING btree (group_id) WHERE ((role = 'owner'::text) AND (status = 'active'::text));
+
+
+--
+-- Name: platform_wechat_package_bindings_account; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_wechat_package_bindings_account ON platform_wechat_package_bindings USING btree (workspace_id, agent_id, binding_id);
+
+
+--
+-- Name: platform_wecom_group_refresh_auto; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX platform_wecom_group_refresh_auto ON platform_wecom_group_refresh_jobs USING btree (binding_id) WHERE (requested_by IS NULL);
+
+
+--
+-- Name: platform_wecom_group_refresh_pending; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_wecom_group_refresh_pending ON platform_wecom_group_refresh_jobs USING btree (status, created_at);
+
+
+--
+-- Name: platform_wecom_observed_unnamed; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_wecom_observed_unnamed ON platform_channel_observed_chats USING btree (binding_id, observed_at) WHERE (btrim(display_name) = ''::text);
+
+
+--
+-- Name: platform_wecom_verifications_scope; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_wecom_verifications_scope ON platform_wecom_verifications USING btree (binding_id, identity_epoch, connection_generation, search_user_id, created_at DESC);
+
+
+--
+-- Name: platform_workspace_mcp_events_workspace; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_workspace_mcp_events_workspace ON platform_workspace_mcp_events USING btree (workspace_id, id DESC);
+
+
+--
+-- Name: platform_workspaces_pending_starter; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX platform_workspaces_pending_starter ON platform_workspaces USING btree (created_at, id) WHERE starter_pending;
+
+
+--
+-- Name: plugin_connection_settings_authorization; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX plugin_connection_settings_authorization ON platform_agent_plugin_connection_settings USING btree (authorization_id) WHERE (authorization_id IS NOT NULL);
+
+
+--
+-- Name: plugin_connections_agent_version; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX plugin_connections_agent_version ON platform_plugin_connections USING btree (workspace_id, agent_id, plugin_id, plugin_version_id) WHERE ((agent_id IS NOT NULL) AND default_connection);
+
+
+--
+-- Name: plugin_connections_authorization_version; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX plugin_connections_authorization_version ON platform_plugin_connections USING btree (authorization_id, plugin_version_id);
+
+
+--
+-- Name: plugin_connections_workspace_version; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX plugin_connections_workspace_version ON platform_plugin_connections USING btree (workspace_id, plugin_id, plugin_version_id) WHERE ((agent_id IS NULL) AND default_connection);
+
+
+--
+-- Name: plugin_oauth_attempts_expiry; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX plugin_oauth_attempts_expiry ON platform_plugin_oauth_attempts USING btree (expires_at);
+
+
+--
+-- Name: trigger_reminder_occurrence_target; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX trigger_reminder_occurrence_target ON manager_trigger_notifications USING btree (reminder_event_id, conversation_id) WHERE (reminder_event_id IS NOT NULL);
+
+
+--
+-- Name: platform_plugin_versions check_oauth_client_owner; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER check_oauth_client_owner BEFORE INSERT OR UPDATE ON platform_plugin_versions FOR EACH ROW EXECUTE FUNCTION platform_check_oauth_client_owner();
+
+
+--
+-- Name: platform_agent_plugin_connection_settings check_plugin_owner; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER check_plugin_owner BEFORE INSERT OR UPDATE ON platform_agent_plugin_connection_settings FOR EACH ROW EXECUTE FUNCTION platform_check_plugin_owner();
+
+
+--
+-- Name: platform_agent_template_version_resources check_plugin_owner; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER check_plugin_owner BEFORE INSERT OR UPDATE ON platform_agent_template_version_resources FOR EACH ROW EXECUTE FUNCTION platform_check_plugin_owner();
+
+
+--
+-- Name: platform_capability_package_plugins check_plugin_owner; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER check_plugin_owner BEFORE INSERT OR UPDATE ON platform_capability_package_plugins FOR EACH ROW EXECUTE FUNCTION platform_check_plugin_owner();
+
+
+--
+-- Name: platform_plugin_authorizations check_plugin_owner; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER check_plugin_owner BEFORE INSERT OR UPDATE ON platform_plugin_authorizations FOR EACH ROW EXECUTE FUNCTION platform_check_plugin_owner();
+
+
+--
+-- Name: platform_plugin_connections check_plugin_owner; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER check_plugin_owner BEFORE INSERT OR UPDATE ON platform_plugin_connections FOR EACH ROW EXECUTE FUNCTION platform_check_plugin_owner();
+
+
+--
+-- Name: platform_plugin_oauth_attempts check_plugin_owner; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER check_plugin_owner BEFORE INSERT OR UPDATE ON platform_plugin_oauth_attempts FOR EACH ROW EXECUTE FUNCTION platform_check_plugin_owner();
+
+
+--
+-- Name: platform_plugin_versions check_plugin_owner; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER check_plugin_owner BEFORE INSERT OR UPDATE ON platform_plugin_versions FOR EACH ROW EXECUTE FUNCTION platform_check_plugin_owner();
+
+
+--
+-- Name: platform_agent_template_version_resources check_skill_owner; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER check_skill_owner BEFORE INSERT OR UPDATE ON platform_agent_template_version_resources FOR EACH ROW EXECUTE FUNCTION platform_check_skill_owner();
+
+
+--
+-- Name: platform_capability_package_skills check_skill_owner; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER check_skill_owner BEFORE INSERT OR UPDATE ON platform_capability_package_skills FOR EACH ROW EXECUTE FUNCTION platform_check_skill_owner();
+
+
+--
+-- Name: platform_skill_versions check_skill_owner; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER check_skill_owner BEFORE INSERT OR UPDATE ON platform_skill_versions FOR EACH ROW EXECUTE FUNCTION platform_check_skill_owner();
+
+
+--
+-- Name: platform_plugins immutable_owner; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER immutable_owner BEFORE UPDATE OF workspace_id ON platform_plugins FOR EACH ROW EXECUTE FUNCTION platform_resource_owner_immutable();
+
+
+--
+-- Name: platform_skills immutable_owner; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER immutable_owner BEFORE UPDATE OF workspace_id ON platform_skills FOR EACH ROW EXECUTE FUNCTION platform_resource_owner_immutable();
+
+
+--
+-- Name: manager_channel_deliveries manager_channel_delivery_wake; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER manager_channel_delivery_wake AFTER INSERT ON manager_channel_deliveries REFERENCING NEW TABLE AS materialized_channel_deliveries FOR EACH STATEMENT EXECUTE FUNCTION manager_notify_channel_delivery();
+
+
+--
+-- Name: manager_inputs manager_planned_task_input_guard; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER manager_planned_task_input_guard BEFORE INSERT ON manager_inputs FOR EACH ROW EXECUTE FUNCTION manager_planned_task_input_guard();
+
+
+--
+-- Name: manager_inputs manager_runtime_input_wake; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER manager_runtime_input_wake AFTER INSERT OR UPDATE OF status, trigger_agent_loop ON manager_inputs FOR EACH ROW EXECUTE FUNCTION manager_notify_runtime_input();
+
+
+--
+-- Name: manager_sessions manager_runtime_session_wake; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER manager_runtime_session_wake AFTER UPDATE OF assignment_id, engine_id, stop_revision, lifecycle ON manager_sessions FOR EACH ROW EXECUTE FUNCTION manager_notify_runtime_session();
+
+
+--
+-- Name: manager_task_card_handoffs manager_safe_card_handoff_wake; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER manager_safe_card_handoff_wake AFTER UPDATE OF state ON manager_task_card_handoffs FOR EACH ROW EXECUTE FUNCTION manager_notify_safe_card_handoff();
+
+
+--
+-- Name: manager_session_events manager_session_chat_intermediate; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER manager_session_chat_intermediate AFTER INSERT ON manager_session_events FOR EACH ROW WHEN ((((new.event ->> 'type'::text) = 'agent.message'::text) AND ((new.event ->> 'source_kind'::text) = 'chat_intermediate'::text))) EXECUTE FUNCTION manager_queue_chat_intermediate();
+
+
+--
+-- Name: manager_sessions manager_sessions_task_execution_epoch; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER manager_sessions_task_execution_epoch BEFORE INSERT ON manager_sessions FOR EACH ROW EXECUTE FUNCTION manager_set_task_execution_epoch();
+
+
+--
+-- Name: manager_tasks manager_task_agent_owner; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER manager_task_agent_owner BEFORE INSERT OR UPDATE ON manager_tasks FOR EACH ROW EXECUTE FUNCTION manager_resolve_task_agent();
+
+
+--
+-- Name: manager_conversation_sandboxes manager_task_sandbox_owner; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER manager_task_sandbox_owner BEFORE INSERT OR UPDATE ON manager_conversation_sandboxes FOR EACH ROW EXECUTE FUNCTION manager_check_task_sandbox();
+
+
+--
+-- Name: manager_triggers manager_triggers_execution_version; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER manager_triggers_execution_version BEFORE UPDATE OF enabled ON manager_triggers FOR EACH ROW EXECUTE FUNCTION manager_bump_trigger_execution_version();
+
+
+--
+-- Name: manager_turns manager_turn_channel_materialize; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER manager_turn_channel_materialize AFTER UPDATE OF status ON manager_turns FOR EACH ROW EXECUTE FUNCTION manager_notify_channel_materialize();
+
+
+--
+-- Name: manager_work_items manager_work_cancel_event; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER manager_work_cancel_event AFTER UPDATE OF status ON manager_work_items FOR EACH ROW WHEN (((old.status <> new.status) AND (new.status = 'cancelled'::text))) EXECUTE FUNCTION manager_work_cancel_event();
+
+
+--
+-- Name: manager_turns manager_work_started; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER manager_work_started AFTER INSERT ON manager_turns FOR EACH ROW EXECUTE FUNCTION manager_work_started();
+
+
+--
+-- Name: platform_agents platform_agents_chat_lifecycle_epoch; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER platform_agents_chat_lifecycle_epoch BEFORE UPDATE OF enabled ON platform_agents FOR EACH ROW EXECUTE FUNCTION platform_bump_chat_lifecycle_epoch();
+
+
+--
+-- Name: platform_agents platform_employee_harness_immutable; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER platform_employee_harness_immutable BEFORE UPDATE OF harness ON platform_agents FOR EACH ROW EXECUTE FUNCTION platform_lock_employee_harness();
+
+
+--
+-- Name: platform_members platform_mcp_membership; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER platform_mcp_membership BEFORE INSERT OR UPDATE ON platform_members FOR EACH ROW EXECUTE FUNCTION platform_mcp_check_membership();
+
+
+--
+-- Name: platform_sessions platform_mcp_session; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER platform_mcp_session BEFORE INSERT OR UPDATE OF account_id ON platform_sessions FOR EACH ROW EXECUTE FUNCTION platform_mcp_check_session();
+
+
+--
+-- Name: platform_workspaces platform_new_workspace_assistant; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER platform_new_workspace_assistant AFTER INSERT ON platform_workspaces FOR EACH ROW EXECUTE FUNCTION platform_queue_new_assistant();
+
+
+--
+-- Name: platform_channel_bindings platform_wecom_confirmed_contacts; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER platform_wecom_confirmed_contacts AFTER UPDATE OF identity_verified_generation ON platform_channel_bindings FOR EACH ROW WHEN (((new.provider = 'wecom'::text) AND new.enabled AND (new.app_id = new.external_tenant_id) AND (new.app_id = new.bot_open_id) AND (new.identity_verified_generation = new.connection_generation) AND (old.identity_verified_generation <> new.identity_verified_generation))) EXECUTE FUNCTION platform_wecom_on_identity_confirmed();
+
+
+--
+-- Name: manager_artifact_offers manager_artifact_offers_artifact_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_artifact_offers
+    ADD CONSTRAINT manager_artifact_offers_artifact_id_fkey FOREIGN KEY (artifact_id) REFERENCES manager_task_artifacts(id);
+
+
+--
+-- Name: manager_artifact_offers manager_artifact_offers_chat_turn_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_artifact_offers
+    ADD CONSTRAINT manager_artifact_offers_chat_turn_id_fkey FOREIGN KEY (chat_turn_id) REFERENCES manager_turns(id);
+
+
+--
+-- Name: manager_artifact_offers manager_artifact_offers_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_artifact_offers
+    ADD CONSTRAINT manager_artifact_offers_input_id_fkey FOREIGN KEY (input_id) REFERENCES manager_inputs(id);
+
+
+--
+-- Name: manager_artifact_selections manager_artifact_selections_artifact_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_artifact_selections
+    ADD CONSTRAINT manager_artifact_selections_artifact_id_fkey FOREIGN KEY (artifact_id) REFERENCES manager_task_artifacts(id);
+
+
+--
+-- Name: manager_artifact_selections manager_artifact_selections_chat_turn_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_artifact_selections
+    ADD CONSTRAINT manager_artifact_selections_chat_turn_id_fkey FOREIGN KEY (chat_turn_id) REFERENCES manager_turns(id);
+
+
+--
+-- Name: manager_artifact_selections manager_artifact_selections_inbox_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_artifact_selections
+    ADD CONSTRAINT manager_artifact_selections_inbox_id_fkey FOREIGN KEY (inbox_id) REFERENCES manager_channel_inbox(id);
+
+
+--
+-- Name: manager_artifact_selections manager_artifact_selections_report_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_artifact_selections
+    ADD CONSTRAINT manager_artifact_selections_report_id_fkey FOREIGN KEY (report_id) REFERENCES manager_task_reports(id);
+
+
+--
+-- Name: manager_capability_calls manager_capability_calls_workspace_id_session_id_turn_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_capability_calls
+    ADD CONSTRAINT manager_capability_calls_workspace_id_session_id_turn_id_fkey FOREIGN KEY (workspace_id, session_id, turn_id) REFERENCES manager_turns(workspace_id, session_id, id);
+
+
+--
+-- Name: manager_channel_deliveries manager_channel_deliveries_artifact_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_channel_deliveries
+    ADD CONSTRAINT manager_channel_deliveries_artifact_id_fkey FOREIGN KEY (artifact_id) REFERENCES manager_task_artifacts(id);
+
+
+--
+-- Name: manager_channel_deliveries manager_channel_deliveries_binding_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_channel_deliveries
+    ADD CONSTRAINT manager_channel_deliveries_binding_id_fkey FOREIGN KEY (binding_id) REFERENCES platform_channel_bindings(id);
+
+
+--
+-- Name: manager_channel_deliveries manager_channel_deliveries_inbox_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_channel_deliveries
+    ADD CONSTRAINT manager_channel_deliveries_inbox_id_fkey FOREIGN KEY (inbox_id) REFERENCES manager_channel_inbox(id);
+
+
+--
+-- Name: manager_channel_delivery_receipts manager_channel_delivery_receipts_delivery_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_channel_delivery_receipts
+    ADD CONSTRAINT manager_channel_delivery_receipts_delivery_id_fkey FOREIGN KEY (delivery_id) REFERENCES manager_channel_deliveries(id);
+
+
+--
+-- Name: manager_channel_group_events manager_channel_group_events_binding_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_channel_group_events
+    ADD CONSTRAINT manager_channel_group_events_binding_id_fkey FOREIGN KEY (binding_id) REFERENCES platform_channel_bindings(id);
+
+
+--
+-- Name: manager_channel_group_members manager_channel_group_members_binding_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_channel_group_members
+    ADD CONSTRAINT manager_channel_group_members_binding_id_fkey FOREIGN KEY (binding_id) REFERENCES platform_channel_bindings(id);
+
+
+--
+-- Name: manager_channel_groups manager_channel_groups_binding_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_channel_groups
+    ADD CONSTRAINT manager_channel_groups_binding_id_fkey FOREIGN KEY (binding_id) REFERENCES platform_channel_bindings(id);
+
+
+--
+-- Name: manager_channel_history_boundaries manager_channel_history_boundaries_conversation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_channel_history_boundaries
+    ADD CONSTRAINT manager_channel_history_boundaries_conversation_id_fkey FOREIGN KEY (conversation_id) REFERENCES manager_conversations(id);
+
+
+--
+-- Name: manager_channel_history_boundaries manager_channel_history_boundaries_inbox_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_channel_history_boundaries
+    ADD CONSTRAINT manager_channel_history_boundaries_inbox_id_fkey FOREIGN KEY (inbox_id) REFERENCES manager_channel_inbox(id);
+
+
+--
+-- Name: manager_channel_history_boundaries manager_channel_history_boundaries_notification_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_channel_history_boundaries
+    ADD CONSTRAINT manager_channel_history_boundaries_notification_id_fkey FOREIGN KEY (notification_id) REFERENCES manager_trigger_notifications(id);
+
+
+--
+-- Name: manager_channel_history_jobs manager_channel_history_jobs_inbox_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_channel_history_jobs
+    ADD CONSTRAINT manager_channel_history_jobs_inbox_id_fkey FOREIGN KEY (inbox_id) REFERENCES manager_channel_inbox(id);
+
+
+--
+-- Name: manager_channel_inbox manager_channel_inbox_binding_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_channel_inbox
+    ADD CONSTRAINT manager_channel_inbox_binding_id_fkey FOREIGN KEY (binding_id) REFERENCES platform_channel_bindings(id);
+
+
+--
+-- Name: manager_channel_inbox manager_channel_inbox_conversation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_channel_inbox
+    ADD CONSTRAINT manager_channel_inbox_conversation_id_fkey FOREIGN KEY (conversation_id) REFERENCES manager_conversations(id);
+
+
+--
+-- Name: manager_channel_inbox manager_channel_inbox_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_channel_inbox
+    ADD CONSTRAINT manager_channel_inbox_input_id_fkey FOREIGN KEY (input_id) REFERENCES manager_inputs(id);
+
+
+--
+-- Name: manager_channel_inbox manager_channel_inbox_principal_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_channel_inbox
+    ADD CONSTRAINT manager_channel_inbox_principal_id_fkey FOREIGN KEY (principal_id) REFERENCES manager_channel_principals(id);
+
+
+--
+-- Name: manager_channel_media manager_channel_media_inbox_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_channel_media
+    ADD CONSTRAINT manager_channel_media_inbox_id_fkey FOREIGN KEY (inbox_id) REFERENCES manager_channel_inbox(id);
+
+
+--
+-- Name: manager_channel_principals manager_channel_principals_binding_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_channel_principals
+    ADD CONSTRAINT manager_channel_principals_binding_id_fkey FOREIGN KEY (binding_id) REFERENCES platform_channel_bindings(id);
+
+
+--
+-- Name: manager_channel_speaker_aliases manager_channel_speaker_aliases_conversation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_channel_speaker_aliases
+    ADD CONSTRAINT manager_channel_speaker_aliases_conversation_id_fkey FOREIGN KEY (conversation_id) REFERENCES manager_conversations(id);
+
+
+--
+-- Name: manager_chat_intermediate_replies manager_chat_intermediate_replies_session_id_event_seq_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_chat_intermediate_replies
+    ADD CONSTRAINT manager_chat_intermediate_replies_session_id_event_seq_fkey FOREIGN KEY (session_id, event_seq) REFERENCES manager_session_events(session_id, seq) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_chat_schedule_operations manager_chat_schedule_operations_schedule_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_chat_schedule_operations
+    ADD CONSTRAINT manager_chat_schedule_operations_schedule_id_fkey FOREIGN KEY (schedule_id) REFERENCES manager_chat_schedules(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_chat_schedule_operations manager_chat_schedule_operations_source_session_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_chat_schedule_operations
+    ADD CONSTRAINT manager_chat_schedule_operations_source_session_id_fkey FOREIGN KEY (source_session_id) REFERENCES manager_sessions(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_chat_schedule_runs manager_chat_schedule_runs_schedule_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_chat_schedule_runs
+    ADD CONSTRAINT manager_chat_schedule_runs_schedule_id_fkey FOREIGN KEY (schedule_id) REFERENCES manager_chat_schedules(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_chat_schedule_runs manager_chat_schedule_runs_task_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_chat_schedule_runs
+    ADD CONSTRAINT manager_chat_schedule_runs_task_id_fkey FOREIGN KEY (task_id) REFERENCES manager_tasks(id) ON DELETE SET NULL;
+
+
+--
+-- Name: manager_chat_schedules manager_chat_schedules_authorization_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_chat_schedules
+    ADD CONSTRAINT manager_chat_schedules_authorization_input_id_fkey FOREIGN KEY (authorization_input_id) REFERENCES manager_inputs(id);
+
+
+--
+-- Name: manager_chat_schedules manager_chat_schedules_source_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_chat_schedules
+    ADD CONSTRAINT manager_chat_schedules_source_input_id_fkey FOREIGN KEY (source_input_id) REFERENCES manager_inputs(id);
+
+
+--
+-- Name: manager_chat_schedules manager_chat_schedules_source_session_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_chat_schedules
+    ADD CONSTRAINT manager_chat_schedules_source_session_id_fkey FOREIGN KEY (source_session_id) REFERENCES manager_sessions(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_chat_schedules manager_chat_schedules_workspace_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_chat_schedules
+    ADD CONSTRAINT manager_chat_schedules_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES platform_workspaces(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_conversation_sandboxes manager_conversation_sandboxe_workspace_id_conversation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_conversation_sandboxes
+    ADD CONSTRAINT manager_conversation_sandboxe_workspace_id_conversation_id_fkey FOREIGN KEY (workspace_id, conversation_id) REFERENCES manager_conversations(workspace_id, id);
+
+
+--
+-- Name: manager_conversation_sandboxes manager_conversation_sandboxes_manager_engine_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_conversation_sandboxes
+    ADD CONSTRAINT manager_conversation_sandboxes_manager_engine_id_fkey FOREIGN KEY (manager_engine_id) REFERENCES manager_engines(id);
+
+
+--
+-- Name: manager_conversation_sandboxes manager_conversation_sandboxes_workspace_id_session_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_conversation_sandboxes
+    ADD CONSTRAINT manager_conversation_sandboxes_workspace_id_session_id_fkey FOREIGN KEY (workspace_id, session_id) REFERENCES manager_sessions(workspace_id, id);
+
+
+--
+-- Name: manager_conversations manager_conversations_channel_binding_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_conversations
+    ADD CONSTRAINT manager_conversations_channel_binding_id_fkey FOREIGN KEY (channel_binding_id) REFERENCES platform_channel_bindings(id);
+
+
+--
+-- Name: manager_conversations manager_conversations_channel_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_conversations
+    ADD CONSTRAINT manager_conversations_channel_created_by_fkey FOREIGN KEY (channel_created_by) REFERENCES manager_channel_principals(id);
+
+
+--
+-- Name: manager_conversations manager_conversations_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_conversations
+    ADD CONSTRAINT manager_conversations_created_by_fkey FOREIGN KEY (created_by) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: manager_conversations manager_conversations_web_group_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_conversations
+    ADD CONSTRAINT manager_conversations_web_group_id_fkey FOREIGN KEY (web_group_id) REFERENCES platform_web_groups(id);
+
+
+--
+-- Name: manager_conversations manager_conversations_web_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_conversations
+    ADD CONSTRAINT manager_conversations_web_user_id_fkey FOREIGN KEY (web_user_id) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: manager_conversations manager_conversations_workspace_id_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_conversations
+    ADD CONSTRAINT manager_conversations_workspace_id_agent_id_fkey FOREIGN KEY (workspace_id, agent_id) REFERENCES platform_agents(workspace_id, id);
+
+
+--
+-- Name: manager_conversations manager_conversations_workspace_id_mcp_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_conversations
+    ADD CONSTRAINT manager_conversations_workspace_id_mcp_actor_id_fkey FOREIGN KEY (workspace_id, mcp_actor_id) REFERENCES platform_accounts(mcp_workspace_id, id);
+
+
+--
+-- Name: manager_delegation_attachment_retries manager_delegation_attachment_retries_source_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_delegation_attachment_retries
+    ADD CONSTRAINT manager_delegation_attachment_retries_source_input_id_fkey FOREIGN KEY (source_input_id) REFERENCES manager_inputs(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_dingtalk_proactive_send_observations manager_dingtalk_proactive_send_observations_binding_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_dingtalk_proactive_send_observations
+    ADD CONSTRAINT manager_dingtalk_proactive_send_observations_binding_id_fkey FOREIGN KEY (binding_id) REFERENCES platform_channel_bindings(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_group_history_grant_sets manager_group_history_grant_sets_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_group_history_grant_sets
+    ADD CONSTRAINT manager_group_history_grant_sets_input_id_fkey FOREIGN KEY (input_id) REFERENCES manager_inputs(id);
+
+
+--
+-- Name: manager_group_history_grant_sets manager_group_history_grant_sets_session_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_group_history_grant_sets
+    ADD CONSTRAINT manager_group_history_grant_sets_session_id_fkey FOREIGN KEY (session_id) REFERENCES manager_sessions(id);
+
+
+--
+-- Name: manager_group_history_grants manager_group_history_grants_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_group_history_grants
+    ADD CONSTRAINT manager_group_history_grants_input_id_fkey FOREIGN KEY (input_id) REFERENCES manager_group_history_grant_sets(input_id);
+
+
+--
+-- Name: manager_group_history_queries manager_group_history_queries_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_group_history_queries
+    ADD CONSTRAINT manager_group_history_queries_agent_id_fkey FOREIGN KEY (agent_id) REFERENCES platform_agents(id);
+
+
+--
+-- Name: manager_group_history_queries manager_group_history_queries_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_group_history_queries
+    ADD CONSTRAINT manager_group_history_queries_input_id_fkey FOREIGN KEY (input_id) REFERENCES manager_inputs(id);
+
+
+--
+-- Name: manager_group_history_queries manager_group_history_queries_next_query_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_group_history_queries
+    ADD CONSTRAINT manager_group_history_queries_next_query_id_fkey FOREIGN KEY (next_query_id) REFERENCES manager_group_history_queries(id);
+
+
+--
+-- Name: manager_group_history_queries manager_group_history_queries_parent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_group_history_queries
+    ADD CONSTRAINT manager_group_history_queries_parent_id_fkey FOREIGN KEY (parent_id) REFERENCES manager_group_history_queries(id);
+
+
+--
+-- Name: manager_group_history_queries manager_group_history_queries_session_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_group_history_queries
+    ADD CONSTRAINT manager_group_history_queries_session_id_fkey FOREIGN KEY (session_id) REFERENCES manager_sessions(id);
+
+
+--
+-- Name: manager_group_history_queries manager_group_history_queries_workspace_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_group_history_queries
+    ADD CONSTRAINT manager_group_history_queries_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES platform_workspaces(id);
+
+
+--
+-- Name: manager_group_history_reads manager_group_history_reads_query_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_group_history_reads
+    ADD CONSTRAINT manager_group_history_reads_query_id_fkey FOREIGN KEY (query_id) REFERENCES manager_group_history_queries(id);
+
+
+--
+-- Name: manager_hook_ingress_budgets manager_hook_ingress_budgets_workspace_id_trigger_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_hook_ingress_budgets
+    ADD CONSTRAINT manager_hook_ingress_budgets_workspace_id_trigger_id_fkey FOREIGN KEY (workspace_id, trigger_id) REFERENCES manager_triggers(workspace_id, id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_human_assistant_clarifications manager_human_assistant_clarifications_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_assistant_clarifications
+    ADD CONSTRAINT manager_human_assistant_clarifications_input_id_fkey FOREIGN KEY (input_id) REFERENCES manager_inputs(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_human_assistant_clarifications manager_human_assistant_clarifications_request_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_assistant_clarifications
+    ADD CONSTRAINT manager_human_assistant_clarifications_request_id_fkey FOREIGN KEY (request_id) REFERENCES manager_human_requests(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_human_chat_inputs manager_human_chat_inputs_inbox_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_chat_inputs
+    ADD CONSTRAINT manager_human_chat_inputs_inbox_id_fkey FOREIGN KEY (inbox_id) REFERENCES manager_channel_inbox(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_human_chat_inputs manager_human_chat_inputs_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_chat_inputs
+    ADD CONSTRAINT manager_human_chat_inputs_input_id_fkey FOREIGN KEY (input_id) REFERENCES manager_inputs(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_human_clarifications manager_human_clarifications_request_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_clarifications
+    ADD CONSTRAINT manager_human_clarifications_request_id_fkey FOREIGN KEY (request_id) REFERENCES manager_human_requests(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_human_clarifications manager_human_clarifications_source_inbox_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_clarifications
+    ADD CONSTRAINT manager_human_clarifications_source_inbox_id_fkey FOREIGN KEY (source_inbox_id) REFERENCES manager_channel_inbox(id) ON DELETE SET NULL;
+
+
+--
+-- Name: manager_human_clarifications manager_human_clarifications_source_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_clarifications
+    ADD CONSTRAINT manager_human_clarifications_source_input_id_fkey FOREIGN KEY (source_input_id) REFERENCES manager_inputs(id) ON DELETE SET NULL;
+
+
+--
+-- Name: manager_human_dm_context manager_human_dm_context_conversation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_dm_context
+    ADD CONSTRAINT manager_human_dm_context_conversation_id_fkey FOREIGN KEY (conversation_id) REFERENCES manager_conversations(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_human_dm_context manager_human_dm_context_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_dm_context
+    ADD CONSTRAINT manager_human_dm_context_input_id_fkey FOREIGN KEY (input_id) REFERENCES manager_inputs(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_human_dm_context manager_human_dm_context_principal_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_dm_context
+    ADD CONSTRAINT manager_human_dm_context_principal_id_fkey FOREIGN KEY (principal_id) REFERENCES manager_channel_principals(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_human_notices manager_human_notices_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_notices
+    ADD CONSTRAINT manager_human_notices_agent_id_fkey FOREIGN KEY (agent_id) REFERENCES platform_agents(id);
+
+
+--
+-- Name: manager_human_notices manager_human_notices_binding_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_notices
+    ADD CONSTRAINT manager_human_notices_binding_id_fkey FOREIGN KEY (binding_id) REFERENCES platform_channel_bindings(id);
+
+
+--
+-- Name: manager_human_notices manager_human_notices_request_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_notices
+    ADD CONSTRAINT manager_human_notices_request_id_fkey FOREIGN KEY (request_id) REFERENCES manager_human_requests(id);
+
+
+--
+-- Name: manager_human_notices manager_human_notices_workspace_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_notices
+    ADD CONSTRAINT manager_human_notices_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES platform_workspaces(id);
+
+
+--
+-- Name: manager_human_numbered_answers manager_human_numbered_answers_request_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_numbered_answers
+    ADD CONSTRAINT manager_human_numbered_answers_request_id_fkey FOREIGN KEY (request_id) REFERENCES manager_human_requests(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_human_numbered_answers manager_human_numbered_answers_source_inbox_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_numbered_answers
+    ADD CONSTRAINT manager_human_numbered_answers_source_inbox_id_fkey FOREIGN KEY (source_inbox_id) REFERENCES manager_channel_inbox(id);
+
+
+--
+-- Name: manager_human_numbered_answers manager_human_numbered_answers_source_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_numbered_answers
+    ADD CONSTRAINT manager_human_numbered_answers_source_input_id_fkey FOREIGN KEY (source_input_id) REFERENCES manager_inputs(id);
+
+
+--
+-- Name: manager_human_recovery_audit manager_human_recovery_audit_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_recovery_audit
+    ADD CONSTRAINT manager_human_recovery_audit_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: manager_human_recovery_audit manager_human_recovery_audit_request_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_recovery_audit
+    ADD CONSTRAINT manager_human_recovery_audit_request_id_fkey FOREIGN KEY (request_id) REFERENCES manager_human_requests(id);
+
+
+--
+-- Name: manager_human_rejection_notices manager_human_rejection_notices_request_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_rejection_notices
+    ADD CONSTRAINT manager_human_rejection_notices_request_id_fkey FOREIGN KEY (request_id) REFERENCES manager_human_requests(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_human_requests manager_human_requests_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_requests
+    ADD CONSTRAINT manager_human_requests_agent_id_fkey FOREIGN KEY (agent_id) REFERENCES platform_agents(id);
+
+
+--
+-- Name: manager_human_requests manager_human_requests_answer_channel_inbox_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_requests
+    ADD CONSTRAINT manager_human_requests_answer_channel_inbox_id_fkey FOREIGN KEY (answer_channel_inbox_id) REFERENCES manager_channel_inbox(id);
+
+
+--
+-- Name: manager_human_requests manager_human_requests_answer_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_requests
+    ADD CONSTRAINT manager_human_requests_answer_input_id_fkey FOREIGN KEY (answer_input_id) REFERENCES manager_inputs(id);
+
+
+--
+-- Name: manager_human_requests manager_human_requests_authority_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_requests
+    ADD CONSTRAINT manager_human_requests_authority_input_id_fkey FOREIGN KEY (authority_input_id) REFERENCES manager_inputs(id);
+
+
+--
+-- Name: manager_human_requests manager_human_requests_card_task_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_requests
+    ADD CONSTRAINT manager_human_requests_card_task_id_fkey FOREIGN KEY (card_task_id) REFERENCES manager_tasks(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_human_requests manager_human_requests_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_requests
+    ADD CONSTRAINT manager_human_requests_input_id_fkey FOREIGN KEY (input_id) REFERENCES manager_inputs(id);
+
+
+--
+-- Name: manager_human_requests manager_human_requests_replacement_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_requests
+    ADD CONSTRAINT manager_human_requests_replacement_input_id_fkey FOREIGN KEY (replacement_input_id) REFERENCES manager_inputs(id);
+
+
+--
+-- Name: manager_human_requests manager_human_requests_replaces_request_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_requests
+    ADD CONSTRAINT manager_human_requests_replaces_request_id_fkey FOREIGN KEY (replaces_request_id) REFERENCES manager_human_requests(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_human_requests manager_human_requests_resume_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_requests
+    ADD CONSTRAINT manager_human_requests_resume_input_id_fkey FOREIGN KEY (resume_input_id) REFERENCES manager_inputs(id);
+
+
+--
+-- Name: manager_human_requests manager_human_requests_session_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_requests
+    ADD CONSTRAINT manager_human_requests_session_id_fkey FOREIGN KEY (session_id) REFERENCES manager_sessions(id);
+
+
+--
+-- Name: manager_human_requests manager_human_requests_turn_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_requests
+    ADD CONSTRAINT manager_human_requests_turn_id_fkey FOREIGN KEY (turn_id) REFERENCES manager_turns(id);
+
+
+--
+-- Name: manager_human_requests manager_human_requests_workspace_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_requests
+    ADD CONSTRAINT manager_human_requests_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES platform_workspaces(id);
+
+
+--
+-- Name: manager_human_response_operations manager_human_response_operations_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_response_operations
+    ADD CONSTRAINT manager_human_response_operations_input_id_fkey FOREIGN KEY (input_id) REFERENCES manager_inputs(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_human_response_operations manager_human_response_operations_request_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_human_response_operations
+    ADD CONSTRAINT manager_human_response_operations_request_id_fkey FOREIGN KEY (request_id) REFERENCES manager_human_requests(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_input_dedup manager_input_dedup_workspace_id_session_id_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_input_dedup
+    ADD CONSTRAINT manager_input_dedup_workspace_id_session_id_input_id_fkey FOREIGN KEY (workspace_id, session_id, input_id) REFERENCES manager_inputs(workspace_id, session_id, id);
+
+
+--
+-- Name: manager_inputs manager_input_report_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_inputs
+    ADD CONSTRAINT manager_input_report_fk FOREIGN KEY (report_id) REFERENCES manager_task_reports(id) DEFERRABLE INITIALLY DEFERRED;
+
+
+--
+-- Name: manager_inputs manager_input_turn_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_inputs
+    ADD CONSTRAINT manager_input_turn_fk FOREIGN KEY (workspace_id, session_id, turn_id) REFERENCES manager_turns(workspace_id, session_id, id) DEFERRABLE INITIALLY DEFERRED;
+
+
+--
+-- Name: manager_inputs manager_inputs_batch_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_inputs
+    ADD CONSTRAINT manager_inputs_batch_fk FOREIGN KEY (workspace_id, session_id, batch_input_id) REFERENCES manager_inputs(workspace_id, session_id, id) DEFERRABLE INITIALLY DEFERRED;
+
+
+--
+-- Name: manager_inputs manager_inputs_card_handoff_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_inputs
+    ADD CONSTRAINT manager_inputs_card_handoff_id_fkey FOREIGN KEY (card_handoff_id) REFERENCES manager_task_card_handoffs(id);
+
+
+--
+-- Name: manager_inputs manager_inputs_channel_principal_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_inputs
+    ADD CONSTRAINT manager_inputs_channel_principal_id_fkey FOREIGN KEY (channel_principal_id) REFERENCES manager_channel_principals(id);
+
+
+--
+-- Name: manager_inputs manager_inputs_delegated_from_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_inputs
+    ADD CONSTRAINT manager_inputs_delegated_from_input_id_fkey FOREIGN KEY (delegated_from_input_id) REFERENCES manager_inputs(id);
+
+
+--
+-- Name: manager_inputs manager_inputs_focus_artifact_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_inputs
+    ADD CONSTRAINT manager_inputs_focus_artifact_id_fkey FOREIGN KEY (focus_artifact_id) REFERENCES manager_task_artifacts(id);
+
+
+--
+-- Name: manager_inputs manager_inputs_focus_task_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_inputs
+    ADD CONSTRAINT manager_inputs_focus_task_id_fkey FOREIGN KEY (focus_task_id) REFERENCES manager_tasks(id);
+
+
+--
+-- Name: manager_inputs manager_inputs_human_request_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_inputs
+    ADD CONSTRAINT manager_inputs_human_request_id_fkey FOREIGN KEY (human_request_id) REFERENCES manager_human_requests(id);
+
+
+--
+-- Name: manager_inputs manager_inputs_notification_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_inputs
+    ADD CONSTRAINT manager_inputs_notification_id_fkey FOREIGN KEY (notification_id) REFERENCES manager_trigger_notifications(id);
+
+
+--
+-- Name: manager_inputs manager_inputs_session_id_process_completion_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_inputs
+    ADD CONSTRAINT manager_inputs_session_id_process_completion_id_fkey FOREIGN KEY (session_id, process_completion_id) REFERENCES manager_process_completions(session_id, process_id);
+
+
+--
+-- Name: manager_inputs manager_inputs_submitted_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_inputs
+    ADD CONSTRAINT manager_inputs_submitted_by_fkey FOREIGN KEY (submitted_by) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: manager_inputs manager_inputs_video_generation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_inputs
+    ADD CONSTRAINT manager_inputs_video_generation_id_fkey FOREIGN KEY (video_generation_id) REFERENCES platform_video_generations(id);
+
+
+--
+-- Name: manager_inputs manager_inputs_work_assignment_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_inputs
+    ADD CONSTRAINT manager_inputs_work_assignment_id_fkey FOREIGN KEY (work_assignment_id) REFERENCES manager_work_assignments(id);
+
+
+--
+-- Name: manager_inputs manager_inputs_work_submission_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_inputs
+    ADD CONSTRAINT manager_inputs_work_submission_id_fkey FOREIGN KEY (work_submission_id) REFERENCES manager_work_boundaries(id);
+
+
+--
+-- Name: manager_inputs manager_inputs_workspace_id_session_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_inputs
+    ADD CONSTRAINT manager_inputs_workspace_id_session_id_fkey FOREIGN KEY (workspace_id, session_id) REFERENCES manager_sessions(workspace_id, id);
+
+
+--
+-- Name: manager_inputs manager_inputs_workspace_id_trigger_event_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_inputs
+    ADD CONSTRAINT manager_inputs_workspace_id_trigger_event_id_fkey FOREIGN KEY (workspace_id, trigger_event_id) REFERENCES manager_trigger_events(workspace_id, id);
+
+
+--
+-- Name: manager_process_completions manager_process_completions_workspace_id_session_id_origin_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_process_completions
+    ADD CONSTRAINT manager_process_completions_workspace_id_session_id_origin_fkey FOREIGN KEY (workspace_id, session_id, origin_turn_id) REFERENCES manager_turns(workspace_id, session_id, id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_process_completions manager_process_completions_workspace_id_session_id_reply__fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_process_completions
+    ADD CONSTRAINT manager_process_completions_workspace_id_session_id_reply__fkey FOREIGN KEY (workspace_id, session_id, reply_origin_input_id) REFERENCES manager_inputs(workspace_id, session_id, id);
+
+
+--
+-- Name: manager_report_artifacts manager_report_artifacts_artifact_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_report_artifacts
+    ADD CONSTRAINT manager_report_artifacts_artifact_id_fkey FOREIGN KEY (artifact_id) REFERENCES manager_task_artifacts(id);
+
+
+--
+-- Name: manager_report_artifacts manager_report_artifacts_report_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_report_artifacts
+    ADD CONSTRAINT manager_report_artifacts_report_id_fkey FOREIGN KEY (report_id) REFERENCES manager_task_reports(id);
+
+
+--
+-- Name: manager_conversation_sandboxes manager_sandbox_task_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_conversation_sandboxes
+    ADD CONSTRAINT manager_sandbox_task_fk FOREIGN KEY (workspace_id, task_id) REFERENCES manager_tasks(workspace_id, id);
+
+
+--
+-- Name: manager_sessions manager_session_active_turn_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_sessions
+    ADD CONSTRAINT manager_session_active_turn_fk FOREIGN KEY (workspace_id, id, active_turn_id) REFERENCES manager_turns(workspace_id, session_id, id) DEFERRABLE INITIALLY DEFERRED;
+
+
+--
+-- Name: manager_sessions manager_session_card_execution_space_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_sessions
+    ADD CONSTRAINT manager_session_card_execution_space_fk FOREIGN KEY (workspace_id, task_space_id, task_id) REFERENCES manager_tasks(workspace_id, execution_task_space_id, id);
+
+
+--
+-- Name: manager_session_events manager_session_events_workspace_id_session_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_session_events
+    ADD CONSTRAINT manager_session_events_workspace_id_session_id_fkey FOREIGN KEY (workspace_id, session_id) REFERENCES manager_sessions(workspace_id, id);
+
+
+--
+-- Name: manager_sessions manager_session_initial_input_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_sessions
+    ADD CONSTRAINT manager_session_initial_input_fk FOREIGN KEY (workspace_id, id, initial_input_id) REFERENCES manager_inputs(workspace_id, session_id, id) DEFERRABLE INITIALLY DEFERRED;
+
+
+--
+-- Name: manager_session_plugin_tools manager_session_plugin_tools_plugin_version_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_session_plugin_tools
+    ADD CONSTRAINT manager_session_plugin_tools_plugin_version_id_fkey FOREIGN KEY (plugin_version_id) REFERENCES platform_plugin_versions(id);
+
+
+--
+-- Name: manager_session_plugin_tools manager_session_plugin_tools_session_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_session_plugin_tools
+    ADD CONSTRAINT manager_session_plugin_tools_session_id_fkey FOREIGN KEY (session_id) REFERENCES manager_sessions(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_sessions manager_session_space_origin_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_sessions
+    ADD CONSTRAINT manager_session_space_origin_fk FOREIGN KEY (workspace_id, task_origin_space_id, agent_id, task_id) REFERENCES manager_tasks(workspace_id, task_space_id, agent_id, id);
+
+
+--
+-- Name: manager_sessions manager_sessions_channel_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_sessions
+    ADD CONSTRAINT manager_sessions_channel_created_by_fkey FOREIGN KEY (channel_created_by) REFERENCES manager_channel_principals(id);
+
+
+--
+-- Name: manager_sessions manager_sessions_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_sessions
+    ADD CONSTRAINT manager_sessions_created_by_fkey FOREIGN KEY (created_by) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: manager_sessions manager_sessions_workspace_id_agent_id_trigger_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_sessions
+    ADD CONSTRAINT manager_sessions_workspace_id_agent_id_trigger_id_fkey FOREIGN KEY (workspace_id, agent_id, trigger_id) REFERENCES manager_triggers(workspace_id, agent_id, id);
+
+
+--
+-- Name: manager_sessions manager_sessions_workspace_id_conversation_id_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_sessions
+    ADD CONSTRAINT manager_sessions_workspace_id_conversation_id_agent_id_fkey FOREIGN KEY (workspace_id, conversation_id, agent_id) REFERENCES manager_conversations(workspace_id, id, agent_id);
+
+
+--
+-- Name: manager_sessions manager_sessions_workspace_id_task_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_sessions
+    ADD CONSTRAINT manager_sessions_workspace_id_task_id_fkey FOREIGN KEY (workspace_id, task_id) REFERENCES manager_tasks(workspace_id, id);
+
+
+--
+-- Name: manager_sessions manager_sessions_workspace_id_task_origin_conversation_id__fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_sessions
+    ADD CONSTRAINT manager_sessions_workspace_id_task_origin_conversation_id__fkey FOREIGN KEY (workspace_id, task_origin_conversation_id, task_id) REFERENCES manager_tasks(workspace_id, conversation_id, id);
+
+
+--
+-- Name: manager_task_artifacts manager_task_artifacts_turn_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_artifacts
+    ADD CONSTRAINT manager_task_artifacts_turn_id_fkey FOREIGN KEY (turn_id) REFERENCES manager_turns(id);
+
+
+--
+-- Name: manager_task_card_artifacts manager_task_card_artifacts_artifact_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_card_artifacts
+    ADD CONSTRAINT manager_task_card_artifacts_artifact_id_fkey FOREIGN KEY (artifact_id) REFERENCES manager_task_artifacts(id);
+
+
+--
+-- Name: manager_task_card_artifacts manager_task_card_artifacts_task_id_edition_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_card_artifacts
+    ADD CONSTRAINT manager_task_card_artifacts_task_id_edition_fkey FOREIGN KEY (task_id, edition) REFERENCES manager_task_card_editions(task_id, edition);
+
+
+--
+-- Name: manager_task_card_comments manager_task_card_comments_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_card_comments
+    ADD CONSTRAINT manager_task_card_comments_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: manager_task_card_comments manager_task_card_comments_queued_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_card_comments
+    ADD CONSTRAINT manager_task_card_comments_queued_input_id_fkey FOREIGN KEY (queued_input_id) REFERENCES manager_inputs(id) ON DELETE SET NULL;
+
+
+--
+-- Name: manager_task_card_comments manager_task_card_comments_task_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_card_comments
+    ADD CONSTRAINT manager_task_card_comments_task_id_fkey FOREIGN KEY (task_id) REFERENCES manager_tasks(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_task_card_editions manager_task_card_editions_task_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_card_editions
+    ADD CONSTRAINT manager_task_card_editions_task_id_fkey FOREIGN KEY (task_id) REFERENCES manager_tasks(id);
+
+
+--
+-- Name: manager_task_card_handoff_files manager_task_card_handoff_files_handoff_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_card_handoff_files
+    ADD CONSTRAINT manager_task_card_handoff_files_handoff_id_fkey FOREIGN KEY (handoff_id) REFERENCES manager_task_card_handoffs(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_task_card_handoffs manager_task_card_handoffs_authority_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_card_handoffs
+    ADD CONSTRAINT manager_task_card_handoffs_authority_input_id_fkey FOREIGN KEY (authority_input_id) REFERENCES manager_inputs(id);
+
+
+--
+-- Name: manager_task_card_handoffs manager_task_card_handoffs_destination_session_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_card_handoffs
+    ADD CONSTRAINT manager_task_card_handoffs_destination_session_id_fkey FOREIGN KEY (destination_session_id) REFERENCES manager_sessions(id);
+
+
+--
+-- Name: manager_task_card_handoffs manager_task_card_handoffs_source_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_card_handoffs
+    ADD CONSTRAINT manager_task_card_handoffs_source_agent_id_fkey FOREIGN KEY (source_agent_id) REFERENCES platform_agents(id);
+
+
+--
+-- Name: manager_task_card_handoffs manager_task_card_handoffs_source_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_card_handoffs
+    ADD CONSTRAINT manager_task_card_handoffs_source_input_id_fkey FOREIGN KEY (source_input_id) REFERENCES manager_inputs(id);
+
+
+--
+-- Name: manager_task_card_handoffs manager_task_card_handoffs_source_session_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_card_handoffs
+    ADD CONSTRAINT manager_task_card_handoffs_source_session_id_fkey FOREIGN KEY (source_session_id) REFERENCES manager_sessions(id);
+
+
+--
+-- Name: manager_task_card_handoffs manager_task_card_handoffs_source_turn_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_card_handoffs
+    ADD CONSTRAINT manager_task_card_handoffs_source_turn_id_fkey FOREIGN KEY (source_turn_id) REFERENCES manager_turns(id);
+
+
+--
+-- Name: manager_task_card_handoffs manager_task_card_handoffs_target_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_card_handoffs
+    ADD CONSTRAINT manager_task_card_handoffs_target_agent_id_fkey FOREIGN KEY (target_agent_id) REFERENCES platform_agents(id);
+
+
+--
+-- Name: manager_task_card_handoffs manager_task_card_handoffs_task_id_edition_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_card_handoffs
+    ADD CONSTRAINT manager_task_card_handoffs_task_id_edition_fkey FOREIGN KEY (task_id, edition) REFERENCES manager_task_card_editions(task_id, edition);
+
+
+--
+-- Name: manager_task_card_inputs manager_task_card_inputs_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_card_inputs
+    ADD CONSTRAINT manager_task_card_inputs_input_id_fkey FOREIGN KEY (input_id) REFERENCES manager_inputs(id);
+
+
+--
+-- Name: manager_task_card_inputs manager_task_card_inputs_task_id_edition_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_card_inputs
+    ADD CONSTRAINT manager_task_card_inputs_task_id_edition_fkey FOREIGN KEY (task_id, edition) REFERENCES manager_task_card_editions(task_id, edition);
+
+
+--
+-- Name: manager_task_detail_deliveries manager_task_detail_deliveries_delivery_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_detail_deliveries
+    ADD CONSTRAINT manager_task_detail_deliveries_delivery_id_fkey FOREIGN KEY (delivery_id) REFERENCES manager_channel_deliveries(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_task_detail_deliveries manager_task_detail_deliveries_grant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_detail_deliveries
+    ADD CONSTRAINT manager_task_detail_deliveries_grant_id_fkey FOREIGN KEY (grant_id) REFERENCES manager_task_detail_grants(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_task_detail_deliveries manager_task_detail_deliveries_source_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_detail_deliveries
+    ADD CONSTRAINT manager_task_detail_deliveries_source_input_id_fkey FOREIGN KEY (source_input_id) REFERENCES manager_inputs(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_task_detail_grants manager_task_detail_grants_destination_binding_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_detail_grants
+    ADD CONSTRAINT manager_task_detail_grants_destination_binding_id_fkey FOREIGN KEY (destination_binding_id) REFERENCES platform_channel_bindings(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_task_detail_grants manager_task_detail_grants_destination_conversation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_detail_grants
+    ADD CONSTRAINT manager_task_detail_grants_destination_conversation_id_fkey FOREIGN KEY (destination_conversation_id) REFERENCES manager_conversations(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_task_detail_grants manager_task_detail_grants_source_chat_session_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_detail_grants
+    ADD CONSTRAINT manager_task_detail_grants_source_chat_session_id_fkey FOREIGN KEY (source_chat_session_id) REFERENCES manager_sessions(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_task_detail_grants manager_task_detail_grants_source_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_detail_grants
+    ADD CONSTRAINT manager_task_detail_grants_source_input_id_fkey FOREIGN KEY (source_input_id) REFERENCES manager_inputs(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_task_detail_grants manager_task_detail_grants_trigger_notification_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_detail_grants
+    ADD CONSTRAINT manager_task_detail_grants_trigger_notification_id_fkey FOREIGN KEY (trigger_notification_id) REFERENCES manager_trigger_notifications(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_task_detail_grants manager_task_detail_grants_workspace_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_detail_grants
+    ADD CONSTRAINT manager_task_detail_grants_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES platform_workspaces(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_task_detail_grants manager_task_detail_grants_workspace_id_session_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_detail_grants
+    ADD CONSTRAINT manager_task_detail_grants_workspace_id_session_id_fkey FOREIGN KEY (workspace_id, session_id) REFERENCES manager_sessions(workspace_id, id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_task_detail_grants manager_task_detail_grants_workspace_id_task_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_detail_grants
+    ADD CONSTRAINT manager_task_detail_grants_workspace_id_task_id_fkey FOREIGN KEY (workspace_id, task_id) REFERENCES manager_tasks(workspace_id, id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_task_detail_operations manager_task_detail_operations_grant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_detail_operations
+    ADD CONSTRAINT manager_task_detail_operations_grant_id_fkey FOREIGN KEY (grant_id) REFERENCES manager_task_detail_grants(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_task_detail_operations manager_task_detail_operations_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_detail_operations
+    ADD CONSTRAINT manager_task_detail_operations_input_id_fkey FOREIGN KEY (input_id) REFERENCES manager_inputs(id) ON DELETE SET NULL;
+
+
+--
+-- Name: manager_task_plan_operations manager_task_plan_operations_source_session_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_plan_operations
+    ADD CONSTRAINT manager_task_plan_operations_source_session_id_fkey FOREIGN KEY (source_session_id) REFERENCES manager_sessions(id);
+
+
+--
+-- Name: manager_task_plan_operations manager_task_plan_operations_task_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_plan_operations
+    ADD CONSTRAINT manager_task_plan_operations_task_id_fkey FOREIGN KEY (task_id) REFERENCES manager_tasks(id);
+
+
+--
+-- Name: manager_task_plan_operations manager_task_plan_operations_workspace_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_plan_operations
+    ADD CONSTRAINT manager_task_plan_operations_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES platform_workspaces(id);
+
+
+--
+-- Name: manager_task_reports manager_task_reports_origin_chat_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_reports
+    ADD CONSTRAINT manager_task_reports_origin_chat_input_id_fkey FOREIGN KEY (origin_chat_input_id) REFERENCES manager_inputs(id);
+
+
+--
+-- Name: manager_task_reports manager_task_reports_source_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_reports
+    ADD CONSTRAINT manager_task_reports_source_input_id_fkey FOREIGN KEY (source_input_id) REFERENCES manager_inputs(id);
+
+
+--
+-- Name: manager_task_reports manager_task_reports_source_turn_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_reports
+    ADD CONSTRAINT manager_task_reports_source_turn_id_fkey FOREIGN KEY (source_turn_id) REFERENCES manager_turns(id);
+
+
+--
+-- Name: manager_task_reports manager_task_reports_target_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_reports
+    ADD CONSTRAINT manager_task_reports_target_input_id_fkey FOREIGN KEY (target_input_id) REFERENCES manager_inputs(id);
+
+
+--
+-- Name: manager_task_reports manager_task_reports_workspace_id_target_session_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_reports
+    ADD CONSTRAINT manager_task_reports_workspace_id_target_session_id_fkey FOREIGN KEY (workspace_id, target_session_id) REFERENCES manager_sessions(workspace_id, id);
+
+
+--
+-- Name: manager_tasks manager_task_source_chat_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_tasks
+    ADD CONSTRAINT manager_task_source_chat_fk FOREIGN KEY (workspace_id, conversation_id, source_chat_session_id) REFERENCES manager_sessions(workspace_id, conversation_id, id);
+
+
+--
+-- Name: manager_task_space_agents manager_task_space_agents_workspace_id_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_space_agents
+    ADD CONSTRAINT manager_task_space_agents_workspace_id_agent_id_fkey FOREIGN KEY (workspace_id, agent_id) REFERENCES platform_agents(workspace_id, id);
+
+
+--
+-- Name: manager_task_space_agents manager_task_space_agents_workspace_id_task_space_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_space_agents
+    ADD CONSTRAINT manager_task_space_agents_workspace_id_task_space_id_fkey FOREIGN KEY (workspace_id, task_space_id) REFERENCES manager_task_spaces(workspace_id, id);
+
+
+--
+-- Name: manager_tasks manager_task_space_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_tasks
+    ADD CONSTRAINT manager_task_space_fk FOREIGN KEY (workspace_id, task_space_id) REFERENCES manager_task_spaces(workspace_id, id);
+
+
+--
+-- Name: manager_task_space_requests manager_task_space_requests_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_space_requests
+    ADD CONSTRAINT manager_task_space_requests_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: manager_task_space_requests manager_task_space_requests_workspace_id_task_space_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_space_requests
+    ADD CONSTRAINT manager_task_space_requests_workspace_id_task_space_id_fkey FOREIGN KEY (workspace_id, task_space_id) REFERENCES manager_task_spaces(workspace_id, id);
+
+
+--
+-- Name: manager_task_space_summaries manager_task_space_summaries_turn_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_space_summaries
+    ADD CONSTRAINT manager_task_space_summaries_turn_id_fkey FOREIGN KEY (turn_id) REFERENCES manager_turns(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_task_spaces manager_task_spaces_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_spaces
+    ADD CONSTRAINT manager_task_spaces_created_by_fkey FOREIGN KEY (created_by) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: manager_task_spaces manager_task_spaces_workspace_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_task_spaces
+    ADD CONSTRAINT manager_task_spaces_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES platform_workspaces(id);
+
+
+--
+-- Name: manager_tasks manager_tasks_handoff_task_space_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_tasks
+    ADD CONSTRAINT manager_tasks_handoff_task_space_id_fkey FOREIGN KEY (handoff_task_space_id) REFERENCES manager_task_spaces(id);
+
+
+--
+-- Name: manager_tasks manager_tasks_related_task_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_tasks
+    ADD CONSTRAINT manager_tasks_related_task_id_fkey FOREIGN KEY (related_task_id) REFERENCES manager_tasks(id);
+
+
+--
+-- Name: manager_tasks manager_tasks_source_chat_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_tasks
+    ADD CONSTRAINT manager_tasks_source_chat_input_id_fkey FOREIGN KEY (source_chat_input_id) REFERENCES manager_inputs(id);
+
+
+--
+-- Name: manager_tasks manager_tasks_workspace_id_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_tasks
+    ADD CONSTRAINT manager_tasks_workspace_id_agent_id_fkey FOREIGN KEY (workspace_id, agent_id) REFERENCES platform_agents(workspace_id, id);
+
+
+--
+-- Name: manager_tasks manager_tasks_workspace_id_agent_id_trigger_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_tasks
+    ADD CONSTRAINT manager_tasks_workspace_id_agent_id_trigger_id_fkey FOREIGN KEY (workspace_id, agent_id, trigger_id) REFERENCES manager_triggers(workspace_id, agent_id, id);
+
+
+--
+-- Name: manager_tasks manager_tasks_workspace_id_conversation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_tasks
+    ADD CONSTRAINT manager_tasks_workspace_id_conversation_id_fkey FOREIGN KEY (workspace_id, conversation_id) REFERENCES manager_conversations(workspace_id, id);
+
+
+--
+-- Name: manager_trigger_credentials manager_trigger_credentials_trigger_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_trigger_credentials
+    ADD CONSTRAINT manager_trigger_credentials_trigger_id_fkey FOREIGN KEY (trigger_id) REFERENCES manager_triggers(id);
+
+
+--
+-- Name: manager_trigger_events manager_trigger_events_workspace_id_agent_id_trigger_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_trigger_events
+    ADD CONSTRAINT manager_trigger_events_workspace_id_agent_id_trigger_id_fkey FOREIGN KEY (workspace_id, agent_id, trigger_id) REFERENCES manager_triggers(workspace_id, agent_id, id);
+
+
+--
+-- Name: manager_trigger_events manager_trigger_events_workspace_id_task_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_trigger_events
+    ADD CONSTRAINT manager_trigger_events_workspace_id_task_id_fkey FOREIGN KEY (workspace_id, task_id) REFERENCES manager_tasks(workspace_id, id);
+
+
+--
+-- Name: manager_trigger_notification_receipts manager_trigger_notification_receipts_notification_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_trigger_notification_receipts
+    ADD CONSTRAINT manager_trigger_notification_receipts_notification_id_fkey FOREIGN KEY (notification_id) REFERENCES manager_trigger_notifications(id);
+
+
+--
+-- Name: manager_trigger_notification_targets manager_trigger_notification_targets_conversation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_trigger_notification_targets
+    ADD CONSTRAINT manager_trigger_notification_targets_conversation_id_fkey FOREIGN KEY (conversation_id) REFERENCES manager_conversations(id);
+
+
+--
+-- Name: manager_trigger_notification_targets manager_trigger_notification_targets_task_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_trigger_notification_targets
+    ADD CONSTRAINT manager_trigger_notification_targets_task_id_fkey FOREIGN KEY (task_id) REFERENCES manager_tasks(id);
+
+
+--
+-- Name: manager_trigger_notification_targets manager_trigger_notification_targets_trigger_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_trigger_notification_targets
+    ADD CONSTRAINT manager_trigger_notification_targets_trigger_id_fkey FOREIGN KEY (trigger_id) REFERENCES manager_triggers(id);
+
+
+--
+-- Name: manager_trigger_notifications manager_trigger_notifications_context_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_trigger_notifications
+    ADD CONSTRAINT manager_trigger_notifications_context_input_id_fkey FOREIGN KEY (context_input_id) REFERENCES manager_inputs(id);
+
+
+--
+-- Name: manager_trigger_notifications manager_trigger_notifications_conversation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_trigger_notifications
+    ADD CONSTRAINT manager_trigger_notifications_conversation_id_fkey FOREIGN KEY (conversation_id) REFERENCES manager_conversations(id);
+
+
+--
+-- Name: manager_trigger_notifications manager_trigger_notifications_reminder_event_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_trigger_notifications
+    ADD CONSTRAINT manager_trigger_notifications_reminder_event_id_fkey FOREIGN KEY (reminder_event_id) REFERENCES manager_trigger_events(id);
+
+
+--
+-- Name: manager_trigger_notifications manager_trigger_notifications_source_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_trigger_notifications
+    ADD CONSTRAINT manager_trigger_notifications_source_input_id_fkey FOREIGN KEY (source_input_id) REFERENCES manager_inputs(id);
+
+
+--
+-- Name: manager_trigger_notifications manager_trigger_notifications_source_turn_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_trigger_notifications
+    ADD CONSTRAINT manager_trigger_notifications_source_turn_id_fkey FOREIGN KEY (source_turn_id) REFERENCES manager_turns(id);
+
+
+--
+-- Name: manager_trigger_notifications manager_trigger_notifications_task_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_trigger_notifications
+    ADD CONSTRAINT manager_trigger_notifications_task_id_fkey FOREIGN KEY (task_id) REFERENCES manager_tasks(id);
+
+
+--
+-- Name: manager_trigger_notifications manager_trigger_notifications_trigger_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_trigger_notifications
+    ADD CONSTRAINT manager_trigger_notifications_trigger_id_fkey FOREIGN KEY (trigger_id) REFERENCES manager_triggers(id);
+
+
+--
+-- Name: manager_trigger_notifications manager_trigger_notifications_web_message_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_trigger_notifications
+    ADD CONSTRAINT manager_trigger_notifications_web_message_id_fkey FOREIGN KEY (web_message_id) REFERENCES manager_web_group_messages(id);
+
+
+--
+-- Name: manager_triggers manager_triggers_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_triggers
+    ADD CONSTRAINT manager_triggers_created_by_fkey FOREIGN KEY (created_by) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: manager_triggers manager_triggers_workspace_id_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_triggers
+    ADD CONSTRAINT manager_triggers_workspace_id_agent_id_fkey FOREIGN KEY (workspace_id, agent_id) REFERENCES platform_agents(workspace_id, id);
+
+
+--
+-- Name: manager_turns manager_turns_workspace_id_session_id_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_turns
+    ADD CONSTRAINT manager_turns_workspace_id_session_id_input_id_fkey FOREIGN KEY (workspace_id, session_id, input_id) REFERENCES manager_inputs(workspace_id, session_id, id);
+
+
+--
+-- Name: manager_web_attachments manager_web_attachments_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_web_attachments
+    ADD CONSTRAINT manager_web_attachments_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: manager_web_attachments manager_web_attachments_conversation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_web_attachments
+    ADD CONSTRAINT manager_web_attachments_conversation_id_fkey FOREIGN KEY (conversation_id) REFERENCES manager_conversations(id);
+
+
+--
+-- Name: manager_web_attachments manager_web_attachments_workspace_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_web_attachments
+    ADD CONSTRAINT manager_web_attachments_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES platform_workspaces(id);
+
+
+--
+-- Name: manager_web_group_inbox manager_web_group_inbox_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_web_group_inbox
+    ADD CONSTRAINT manager_web_group_inbox_agent_id_fkey FOREIGN KEY (agent_id) REFERENCES platform_agents(id);
+
+
+--
+-- Name: manager_web_group_inbox manager_web_group_inbox_conversation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_web_group_inbox
+    ADD CONSTRAINT manager_web_group_inbox_conversation_id_fkey FOREIGN KEY (conversation_id) REFERENCES manager_conversations(id);
+
+
+--
+-- Name: manager_web_group_inbox manager_web_group_inbox_group_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_web_group_inbox
+    ADD CONSTRAINT manager_web_group_inbox_group_id_fkey FOREIGN KEY (group_id) REFERENCES platform_web_groups(id);
+
+
+--
+-- Name: manager_web_group_inbox manager_web_group_inbox_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_web_group_inbox
+    ADD CONSTRAINT manager_web_group_inbox_input_id_fkey FOREIGN KEY (input_id) REFERENCES manager_inputs(id);
+
+
+--
+-- Name: manager_web_group_inbox manager_web_group_inbox_message_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_web_group_inbox
+    ADD CONSTRAINT manager_web_group_inbox_message_id_fkey FOREIGN KEY (message_id) REFERENCES manager_web_group_messages(id);
+
+
+--
+-- Name: manager_web_group_inbox manager_web_group_inbox_sender_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_web_group_inbox
+    ADD CONSTRAINT manager_web_group_inbox_sender_id_fkey FOREIGN KEY (sender_id) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: manager_web_group_messages manager_web_group_messages_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_web_group_messages
+    ADD CONSTRAINT manager_web_group_messages_agent_id_fkey FOREIGN KEY (agent_id) REFERENCES platform_agents(id);
+
+
+--
+-- Name: manager_web_group_messages manager_web_group_messages_group_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_web_group_messages
+    ADD CONSTRAINT manager_web_group_messages_group_id_fkey FOREIGN KEY (group_id) REFERENCES platform_web_groups(id);
+
+
+--
+-- Name: manager_web_group_messages manager_web_group_messages_origin_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_web_group_messages
+    ADD CONSTRAINT manager_web_group_messages_origin_input_id_fkey FOREIGN KEY (origin_input_id) REFERENCES manager_inputs(id);
+
+
+--
+-- Name: manager_web_group_messages manager_web_group_messages_sender_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_web_group_messages
+    ADD CONSTRAINT manager_web_group_messages_sender_id_fkey FOREIGN KEY (sender_id) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: manager_web_group_messages manager_web_group_messages_workspace_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_web_group_messages
+    ADD CONSTRAINT manager_web_group_messages_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES platform_workspaces(id);
+
+
+--
+-- Name: manager_web_group_streams manager_web_group_streams_group_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_web_group_streams
+    ADD CONSTRAINT manager_web_group_streams_group_id_fkey FOREIGN KEY (group_id) REFERENCES platform_web_groups(id);
+
+
+--
+-- Name: manager_web_reply_artifacts manager_web_reply_artifacts_artifact_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_web_reply_artifacts
+    ADD CONSTRAINT manager_web_reply_artifacts_artifact_id_fkey FOREIGN KEY (artifact_id) REFERENCES manager_task_artifacts(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_web_reply_artifacts manager_web_reply_artifacts_chat_turn_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_web_reply_artifacts
+    ADD CONSTRAINT manager_web_reply_artifacts_chat_turn_id_fkey FOREIGN KEY (chat_turn_id) REFERENCES manager_turns(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_webhook_deliveries manager_webhook_deliveries_event_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_webhook_deliveries
+    ADD CONSTRAINT manager_webhook_deliveries_event_id_fkey FOREIGN KEY (event_id) REFERENCES manager_trigger_events(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_webhook_deliveries manager_webhook_deliveries_trigger_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_webhook_deliveries
+    ADD CONSTRAINT manager_webhook_deliveries_trigger_id_fkey FOREIGN KEY (trigger_id) REFERENCES manager_triggers(id);
+
+
+--
+-- Name: manager_webhook_payloads manager_webhook_payloads_event_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_webhook_payloads
+    ADD CONSTRAINT manager_webhook_payloads_event_id_fkey FOREIGN KEY (event_id) REFERENCES manager_trigger_events(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_work_amendments manager_work_amendments_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_amendments
+    ADD CONSTRAINT manager_work_amendments_input_id_fkey FOREIGN KEY (input_id) REFERENCES manager_inputs(id);
+
+
+--
+-- Name: manager_work_amendments manager_work_amendments_source_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_amendments
+    ADD CONSTRAINT manager_work_amendments_source_input_id_fkey FOREIGN KEY (source_input_id) REFERENCES manager_inputs(id);
+
+
+--
+-- Name: manager_work_amendments manager_work_amendments_work_item_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_amendments
+    ADD CONSTRAINT manager_work_amendments_work_item_id_fkey FOREIGN KEY (work_item_id) REFERENCES manager_work_items(id);
+
+
+--
+-- Name: manager_work_assignments manager_work_assignments_boundary_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_assignments
+    ADD CONSTRAINT manager_work_assignments_boundary_id_fkey FOREIGN KEY (boundary_id) REFERENCES manager_work_boundaries(id);
+
+
+--
+-- Name: manager_work_assignments manager_work_assignments_session_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_assignments
+    ADD CONSTRAINT manager_work_assignments_session_id_fkey FOREIGN KEY (session_id) REFERENCES manager_sessions(id);
+
+
+--
+-- Name: manager_work_assignments manager_work_assignments_source_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_assignments
+    ADD CONSTRAINT manager_work_assignments_source_agent_id_fkey FOREIGN KEY (source_agent_id) REFERENCES platform_agents(id);
+
+
+--
+-- Name: manager_work_assignments manager_work_assignments_target_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_assignments
+    ADD CONSTRAINT manager_work_assignments_target_agent_id_fkey FOREIGN KEY (target_agent_id) REFERENCES platform_agents(id);
+
+
+--
+-- Name: manager_work_assignments manager_work_assignments_work_item_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_assignments
+    ADD CONSTRAINT manager_work_assignments_work_item_id_fkey FOREIGN KEY (work_item_id) REFERENCES manager_work_items(id);
+
+
+--
+-- Name: manager_work_boundaries manager_work_boundaries_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_boundaries
+    ADD CONSTRAINT manager_work_boundaries_input_id_fkey FOREIGN KEY (input_id) REFERENCES manager_inputs(id);
+
+
+--
+-- Name: manager_work_boundaries manager_work_boundaries_session_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_boundaries
+    ADD CONSTRAINT manager_work_boundaries_session_id_fkey FOREIGN KEY (session_id) REFERENCES manager_sessions(id);
+
+
+--
+-- Name: manager_work_boundaries manager_work_boundaries_turn_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_boundaries
+    ADD CONSTRAINT manager_work_boundaries_turn_id_fkey FOREIGN KEY (turn_id) REFERENCES manager_turns(id);
+
+
+--
+-- Name: manager_work_boundaries manager_work_boundaries_work_item_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_boundaries
+    ADD CONSTRAINT manager_work_boundaries_work_item_id_fkey FOREIGN KEY (work_item_id) REFERENCES manager_work_items(id);
+
+
+--
+-- Name: manager_work_events manager_work_events_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_events
+    ADD CONSTRAINT manager_work_events_agent_id_fkey FOREIGN KEY (agent_id) REFERENCES platform_agents(id);
+
+
+--
+-- Name: manager_work_events manager_work_events_target_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_events
+    ADD CONSTRAINT manager_work_events_target_agent_id_fkey FOREIGN KEY (target_agent_id) REFERENCES platform_agents(id);
+
+
+--
+-- Name: manager_work_events manager_work_events_turn_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_events
+    ADD CONSTRAINT manager_work_events_turn_id_fkey FOREIGN KEY (turn_id) REFERENCES manager_turns(id);
+
+
+--
+-- Name: manager_work_events manager_work_events_work_item_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_events
+    ADD CONSTRAINT manager_work_events_work_item_id_fkey FOREIGN KEY (work_item_id) REFERENCES manager_work_items(id);
+
+
+--
+-- Name: manager_work_file_selections manager_work_file_selections_boundary_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_file_selections
+    ADD CONSTRAINT manager_work_file_selections_boundary_id_fkey FOREIGN KEY (boundary_id) REFERENCES manager_work_boundaries(id);
+
+
+--
+-- Name: manager_work_file_selections manager_work_file_selections_file_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_file_selections
+    ADD CONSTRAINT manager_work_file_selections_file_id_fkey FOREIGN KEY (file_id) REFERENCES manager_work_files(id);
+
+
+--
+-- Name: manager_work_file_selections manager_work_file_selections_parent_boundary_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_file_selections
+    ADD CONSTRAINT manager_work_file_selections_parent_boundary_id_fkey FOREIGN KEY (parent_boundary_id) REFERENCES manager_work_boundaries(id);
+
+
+--
+-- Name: manager_work_files manager_work_files_boundary_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_files
+    ADD CONSTRAINT manager_work_files_boundary_id_fkey FOREIGN KEY (boundary_id) REFERENCES manager_work_boundaries(id);
+
+
+--
+-- Name: manager_work_items manager_work_items_authority_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_items
+    ADD CONSTRAINT manager_work_items_authority_input_id_fkey FOREIGN KEY (authority_input_id) REFERENCES manager_inputs(id);
+
+
+--
+-- Name: manager_work_items manager_work_items_current_assignment_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_items
+    ADD CONSTRAINT manager_work_items_current_assignment_id_fkey FOREIGN KEY (current_assignment_id) REFERENCES manager_work_assignments(id);
+
+
+--
+-- Name: manager_work_items manager_work_items_current_submission_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_items
+    ADD CONSTRAINT manager_work_items_current_submission_id_fkey FOREIGN KEY (current_submission_id) REFERENCES manager_work_boundaries(id);
+
+
+--
+-- Name: manager_work_items manager_work_items_root_session_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_items
+    ADD CONSTRAINT manager_work_items_root_session_id_fkey FOREIGN KEY (root_session_id) REFERENCES manager_sessions(id);
+
+
+--
+-- Name: manager_work_items manager_work_items_root_turn_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_items
+    ADD CONSTRAINT manager_work_items_root_turn_id_fkey FOREIGN KEY (root_turn_id) REFERENCES manager_turns(id);
+
+
+--
+-- Name: manager_work_items manager_work_items_task_space_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_items
+    ADD CONSTRAINT manager_work_items_task_space_id_fkey FOREIGN KEY (task_space_id) REFERENCES manager_task_spaces(id);
+
+
+--
+-- Name: manager_work_items manager_work_items_workspace_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_items
+    ADD CONSTRAINT manager_work_items_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES platform_workspaces(id);
+
+
+--
+-- Name: manager_work_notice_targets manager_work_notice_targets_channel_delivery_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_notice_targets
+    ADD CONSTRAINT manager_work_notice_targets_channel_delivery_id_fkey FOREIGN KEY (channel_delivery_id) REFERENCES manager_channel_deliveries(id);
+
+
+--
+-- Name: manager_work_notice_targets manager_work_notice_targets_conversation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_notice_targets
+    ADD CONSTRAINT manager_work_notice_targets_conversation_id_fkey FOREIGN KEY (conversation_id) REFERENCES manager_conversations(id);
+
+
+--
+-- Name: manager_work_notice_targets manager_work_notice_targets_event_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_notice_targets
+    ADD CONSTRAINT manager_work_notice_targets_event_id_fkey FOREIGN KEY (event_id) REFERENCES manager_work_events(id);
+
+
+--
+-- Name: manager_work_notice_targets manager_work_notice_targets_trigger_notice_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_work_notice_targets
+    ADD CONSTRAINT manager_work_notice_targets_trigger_notice_id_fkey FOREIGN KEY (trigger_notice_id) REFERENCES manager_trigger_notifications(id);
+
+
+--
+-- Name: manager_xiaohongshu_dispatches manager_xiaohongshu_dispatches_binding_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_xiaohongshu_dispatches
+    ADD CONSTRAINT manager_xiaohongshu_dispatches_binding_id_fkey FOREIGN KEY (binding_id) REFERENCES platform_xiaohongshu_employee_bindings(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_xiaohongshu_dispatches manager_xiaohongshu_dispatches_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_xiaohongshu_dispatches
+    ADD CONSTRAINT manager_xiaohongshu_dispatches_input_id_fkey FOREIGN KEY (input_id) REFERENCES manager_inputs(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_xiaohongshu_dispatches manager_xiaohongshu_dispatches_session_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_xiaohongshu_dispatches
+    ADD CONSTRAINT manager_xiaohongshu_dispatches_session_id_fkey FOREIGN KEY (session_id) REFERENCES manager_sessions(id) ON DELETE CASCADE;
+
+
+--
+-- Name: manager_xiaohongshu_dispatches manager_xiaohongshu_dispatches_turn_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY manager_xiaohongshu_dispatches
+    ADD CONSTRAINT manager_xiaohongshu_dispatches_turn_id_fkey FOREIGN KEY (turn_id) REFERENCES manager_turns(id) ON DELETE CASCADE;
+
+
+--
+-- Name: platform_accounts platform_accounts_mcp_workspace_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_accounts
+    ADD CONSTRAINT platform_accounts_mcp_workspace_id_fkey FOREIGN KEY (mcp_workspace_id) REFERENCES platform_workspaces(id);
+
+
+--
+-- Name: platform_admin_state platform_admin_state_initialized_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_admin_state
+    ADD CONSTRAINT platform_admin_state_initialized_by_fkey FOREIGN KEY (initialized_by) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_agent_channel_maintainers platform_agent_channel_maintainers_binding_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_channel_maintainers
+    ADD CONSTRAINT platform_agent_channel_maintainers_binding_id_fkey FOREIGN KEY (binding_id) REFERENCES platform_channel_bindings(id) ON DELETE CASCADE;
+
+
+--
+-- Name: platform_agent_channel_maintainers platform_agent_channel_maintainers_granted_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_channel_maintainers
+    ADD CONSTRAINT platform_agent_channel_maintainers_granted_by_fkey FOREIGN KEY (granted_by) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_agent_channel_maintainers platform_agent_channel_maintainers_workspace_id_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_channel_maintainers
+    ADD CONSTRAINT platform_agent_channel_maintainers_workspace_id_agent_id_fkey FOREIGN KEY (workspace_id, agent_id) REFERENCES platform_agents(workspace_id, id) ON DELETE CASCADE;
+
+
+--
+-- Name: platform_agent_human_recipients platform_agent_human_recipients_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_human_recipients
+    ADD CONSTRAINT platform_agent_human_recipients_agent_id_fkey FOREIGN KEY (agent_id) REFERENCES platform_agents(id);
+
+
+--
+-- Name: platform_agent_maintainer_audit platform_agent_maintainer_audit_actor_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_maintainer_audit
+    ADD CONSTRAINT platform_agent_maintainer_audit_actor_account_id_fkey FOREIGN KEY (actor_account_id) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_agent_maintainer_audit platform_agent_maintainer_audit_workspace_id_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_maintainer_audit
+    ADD CONSTRAINT platform_agent_maintainer_audit_workspace_id_agent_id_fkey FOREIGN KEY (workspace_id, agent_id) REFERENCES platform_agents(workspace_id, id) ON DELETE CASCADE;
+
+
+--
+-- Name: platform_agent_maintainers platform_agent_maintainers_granted_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_maintainers
+    ADD CONSTRAINT platform_agent_maintainers_granted_by_fkey FOREIGN KEY (granted_by) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_agent_maintainers platform_agent_maintainers_workspace_id_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_maintainers
+    ADD CONSTRAINT platform_agent_maintainers_workspace_id_agent_id_fkey FOREIGN KEY (workspace_id, agent_id) REFERENCES platform_agents(workspace_id, id) ON DELETE CASCADE;
+
+
+--
+-- Name: platform_agent_maintainers platform_agent_maintainers_workspace_id_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_maintainers
+    ADD CONSTRAINT platform_agent_maintainers_workspace_id_user_id_fkey FOREIGN KEY (workspace_id, user_id) REFERENCES platform_members(workspace_id, user_id) ON DELETE CASCADE;
+
+
+--
+-- Name: platform_agent_model_keys platform_agent_model_keys_payer_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_model_keys
+    ADD CONSTRAINT platform_agent_model_keys_payer_account_id_fkey FOREIGN KEY (payer_account_id) REFERENCES platform_credit_wallets(account_id);
+
+
+--
+-- Name: platform_agent_model_keys platform_agent_model_keys_workspace_id_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_model_keys
+    ADD CONSTRAINT platform_agent_model_keys_workspace_id_agent_id_fkey FOREIGN KEY (workspace_id, agent_id) REFERENCES platform_agents(workspace_id, id);
+
+
+--
+-- Name: platform_agent_plugin_connection_settings platform_agent_plugin_connect_workspace_id_plugin_id_autho_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_plugin_connection_settings
+    ADD CONSTRAINT platform_agent_plugin_connect_workspace_id_plugin_id_autho_fkey FOREIGN KEY (workspace_id, plugin_id, authorization_id) REFERENCES platform_plugin_authorizations(workspace_id, plugin_id, id);
+
+
+--
+-- Name: platform_agent_plugin_connection_settings platform_agent_plugin_connection_set_workspace_id_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_plugin_connection_settings
+    ADD CONSTRAINT platform_agent_plugin_connection_set_workspace_id_agent_id_fkey FOREIGN KEY (workspace_id, agent_id) REFERENCES platform_agents(workspace_id, id);
+
+
+--
+-- Name: platform_agent_plugin_connection_settings platform_agent_plugin_connection_settings_plugin_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_plugin_connection_settings
+    ADD CONSTRAINT platform_agent_plugin_connection_settings_plugin_id_fkey FOREIGN KEY (plugin_id) REFERENCES platform_plugins(id);
+
+
+--
+-- Name: platform_agent_plugin_connection_settings platform_agent_plugin_connection_settings_updated_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_plugin_connection_settings
+    ADD CONSTRAINT platform_agent_plugin_connection_settings_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_agent_template_resource_imports platform_agent_template_resou_template_version_id_resource_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_template_resource_imports
+    ADD CONSTRAINT platform_agent_template_resou_template_version_id_resource_fkey FOREIGN KEY (template_version_id, resource_key) REFERENCES platform_agent_template_version_resources(template_version_id, resource_key);
+
+
+--
+-- Name: platform_agent_template_resource_imports platform_agent_template_resou_workspace_id_plugin_id_plugi_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_template_resource_imports
+    ADD CONSTRAINT platform_agent_template_resou_workspace_id_plugin_id_plugi_fkey FOREIGN KEY (workspace_id, plugin_id, plugin_version_id) REFERENCES platform_plugin_versions(workspace_id, plugin_id, id);
+
+
+--
+-- Name: platform_agent_template_resource_imports platform_agent_template_resou_workspace_id_skill_id_skill__fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_template_resource_imports
+    ADD CONSTRAINT platform_agent_template_resou_workspace_id_skill_id_skill__fkey FOREIGN KEY (workspace_id, skill_id, skill_version_id) REFERENCES platform_skill_versions(workspace_id, skill_id, id);
+
+
+--
+-- Name: platform_agent_template_resource_imports platform_agent_template_resource_imports_workspace_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_template_resource_imports
+    ADD CONSTRAINT platform_agent_template_resource_imports_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES platform_workspaces(id);
+
+
+--
+-- Name: platform_agent_template_version_resources platform_agent_template_versi_source_workspace_id_plugin_i_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_template_version_resources
+    ADD CONSTRAINT platform_agent_template_versi_source_workspace_id_plugin_i_fkey FOREIGN KEY (plugin_id, plugin_version_id) REFERENCES platform_plugin_versions(plugin_id, id);
+
+
+--
+-- Name: platform_agent_template_version_resources platform_agent_template_versi_source_workspace_id_skill_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_template_version_resources
+    ADD CONSTRAINT platform_agent_template_versi_source_workspace_id_skill_id_fkey FOREIGN KEY (skill_id, skill_version_id) REFERENCES platform_skill_versions(skill_id, id);
+
+
+--
+-- Name: platform_agent_template_version_resources platform_agent_template_version_resour_source_workspace_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_template_version_resources
+    ADD CONSTRAINT platform_agent_template_version_resour_source_workspace_id_fkey FOREIGN KEY (source_workspace_id) REFERENCES platform_workspaces(id);
+
+
+--
+-- Name: platform_agent_template_version_resources platform_agent_template_version_resour_template_version_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_template_version_resources
+    ADD CONSTRAINT platform_agent_template_version_resour_template_version_id_fkey FOREIGN KEY (template_version_id) REFERENCES platform_agent_template_versions(id);
+
+
+--
+-- Name: platform_agent_template_versions platform_agent_template_versions_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_template_versions
+    ADD CONSTRAINT platform_agent_template_versions_created_by_fkey FOREIGN KEY (created_by) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_agent_template_versions platform_agent_template_versions_published_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_template_versions
+    ADD CONSTRAINT platform_agent_template_versions_published_by_fkey FOREIGN KEY (published_by) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_agent_template_versions platform_agent_template_versions_template_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_template_versions
+    ADD CONSTRAINT platform_agent_template_versions_template_id_fkey FOREIGN KEY (template_id) REFERENCES platform_agent_templates(id) DEFERRABLE INITIALLY DEFERRED;
+
+
+--
+-- Name: platform_agent_templates platform_agent_templates_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_templates
+    ADD CONSTRAINT platform_agent_templates_created_by_fkey FOREIGN KEY (created_by) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_agent_templates platform_agent_templates_id_latest_version_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_templates
+    ADD CONSTRAINT platform_agent_templates_id_latest_version_id_fkey FOREIGN KEY (id, latest_version_id) REFERENCES platform_agent_template_versions(template_id, id) DEFERRABLE INITIALLY DEFERRED;
+
+
+--
+-- Name: platform_agent_templates platform_agent_templates_id_published_version_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_templates
+    ADD CONSTRAINT platform_agent_templates_id_published_version_id_fkey FOREIGN KEY (id, published_version_id) REFERENCES platform_agent_template_versions(template_id, id) DEFERRABLE INITIALLY DEFERRED;
+
+
+--
+-- Name: platform_agent_templates platform_agent_templates_owner_workspace_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_templates
+    ADD CONSTRAINT platform_agent_templates_owner_workspace_id_fkey FOREIGN KEY (owner_workspace_id) REFERENCES platform_workspaces(id);
+
+
+--
+-- Name: platform_agent_versions platform_agent_versions_platform_model_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_versions
+    ADD CONSTRAINT platform_agent_versions_platform_model_id_fkey FOREIGN KEY (platform_model_id) REFERENCES platform_proxy_models(id);
+
+
+--
+-- Name: platform_agent_versions platform_agent_versions_workspace_id_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_versions
+    ADD CONSTRAINT platform_agent_versions_workspace_id_agent_id_fkey FOREIGN KEY (workspace_id, agent_id) REFERENCES platform_agents(workspace_id, id);
+
+
+--
+-- Name: platform_agent_versions platform_agent_versions_workspace_id_model_profile_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agent_versions
+    ADD CONSTRAINT platform_agent_versions_workspace_id_model_profile_id_fkey FOREIGN KEY (workspace_id, model_profile_id) REFERENCES platform_model_profiles(workspace_id, id);
+
+
+--
+-- Name: platform_agents platform_agents_creator_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agents
+    ADD CONSTRAINT platform_agents_creator_account_id_fkey FOREIGN KEY (creator_account_id) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_agents platform_agents_platform_model_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agents
+    ADD CONSTRAINT platform_agents_platform_model_id_fkey FOREIGN KEY (platform_model_id) REFERENCES platform_proxy_models(id);
+
+
+--
+-- Name: platform_agents platform_agents_source_agent_template_version_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agents
+    ADD CONSTRAINT platform_agents_source_agent_template_version_id_fkey FOREIGN KEY (source_agent_template_version_id) REFERENCES platform_agent_template_versions(id);
+
+
+--
+-- Name: platform_agents platform_agents_workspace_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agents
+    ADD CONSTRAINT platform_agents_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES platform_workspaces(id);
+
+
+--
+-- Name: platform_agents platform_agents_workspace_id_model_profile_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_agents
+    ADD CONSTRAINT platform_agents_workspace_id_model_profile_id_fkey FOREIGN KEY (workspace_id, model_profile_id) REFERENCES platform_model_profiles(workspace_id, id);
+
+
+--
+-- Name: platform_assistant_provisioning platform_assistant_provisioning_workspace_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_assistant_provisioning
+    ADD CONSTRAINT platform_assistant_provisioning_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES platform_workspaces(id) ON DELETE CASCADE;
+
+
+--
+-- Name: platform_assistant_settings platform_assistant_settings_updated_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_assistant_settings
+    ADD CONSTRAINT platform_assistant_settings_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_capability_package_plugins platform_capability_package_p_workspace_id_plugin_id_versi_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_capability_package_plugins
+    ADD CONSTRAINT platform_capability_package_p_workspace_id_plugin_id_versi_fkey FOREIGN KEY (plugin_id, version_id) REFERENCES platform_plugin_versions(plugin_id, id);
+
+
+--
+-- Name: platform_capability_package_plugins platform_capability_package_plugin_workspace_id_package_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_capability_package_plugins
+    ADD CONSTRAINT platform_capability_package_plugin_workspace_id_package_id_fkey FOREIGN KEY (workspace_id, package_id) REFERENCES platform_capability_packages(workspace_id, id);
+
+
+--
+-- Name: platform_capability_package_skills platform_capability_package_s_workspace_id_skill_id_versio_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_capability_package_skills
+    ADD CONSTRAINT platform_capability_package_s_workspace_id_skill_id_versio_fkey FOREIGN KEY (skill_id, version_id) REFERENCES platform_skill_versions(skill_id, id);
+
+
+--
+-- Name: platform_capability_package_skills platform_capability_package_skills_workspace_id_package_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_capability_package_skills
+    ADD CONSTRAINT platform_capability_package_skills_workspace_id_package_id_fkey FOREIGN KEY (workspace_id, package_id) REFERENCES platform_capability_packages(workspace_id, id);
+
+
+--
+-- Name: platform_capability_package_versions platform_capability_package_versio_workspace_id_package_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_capability_package_versions
+    ADD CONSTRAINT platform_capability_package_versio_workspace_id_package_id_fkey FOREIGN KEY (workspace_id, package_id) REFERENCES platform_capability_packages(workspace_id, id);
+
+
+--
+-- Name: platform_capability_packages platform_capability_packages_workspace_id_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_capability_packages
+    ADD CONSTRAINT platform_capability_packages_workspace_id_agent_id_fkey FOREIGN KEY (workspace_id, agent_id) REFERENCES platform_agents(workspace_id, id);
+
+
+--
+-- Name: platform_capability_packages platform_capability_packages_workspace_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_capability_packages
+    ADD CONSTRAINT platform_capability_packages_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES platform_workspaces(id);
+
+
+--
+-- Name: platform_capability_packages platform_capability_packages_workspace_id_source_template__fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_capability_packages
+    ADD CONSTRAINT platform_capability_packages_workspace_id_source_template__fkey FOREIGN KEY (workspace_id, source_template_id) REFERENCES platform_capability_packages(workspace_id, id);
+
+
+--
+-- Name: platform_catalog_oauth_settings platform_catalog_oauth_settings_client_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_catalog_oauth_settings
+    ADD CONSTRAINT platform_catalog_oauth_settings_client_id_fkey FOREIGN KEY (client_id) REFERENCES platform_plugin_oauth_clients(id);
+
+
+--
+-- Name: platform_catalog_oauth_settings platform_catalog_oauth_settings_plugin_version_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_catalog_oauth_settings
+    ADD CONSTRAINT platform_catalog_oauth_settings_plugin_version_id_fkey FOREIGN KEY (plugin_version_id) REFERENCES platform_plugin_versions(id);
+
+
+--
+-- Name: platform_catalog_oauth_settings platform_catalog_oauth_settings_workspace_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_catalog_oauth_settings
+    ADD CONSTRAINT platform_catalog_oauth_settings_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES platform_workspaces(id) ON DELETE CASCADE;
+
+
+--
+-- Name: platform_channel_bindings platform_channel_bindings_workspace_id_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_channel_bindings
+    ADD CONSTRAINT platform_channel_bindings_workspace_id_agent_id_fkey FOREIGN KEY (workspace_id, agent_id) REFERENCES platform_agents(workspace_id, id);
+
+
+--
+-- Name: platform_channel_directory_departments platform_channel_directory_departments_binding_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_channel_directory_departments
+    ADD CONSTRAINT platform_channel_directory_departments_binding_id_fkey FOREIGN KEY (binding_id) REFERENCES platform_channel_directory_state(binding_id);
+
+
+--
+-- Name: platform_channel_directory_state platform_channel_directory_state_binding_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_channel_directory_state
+    ADD CONSTRAINT platform_channel_directory_state_binding_id_fkey FOREIGN KEY (binding_id) REFERENCES platform_channel_bindings(id);
+
+
+--
+-- Name: platform_channel_directory_users platform_channel_directory_users_binding_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_channel_directory_users
+    ADD CONSTRAINT platform_channel_directory_users_binding_id_fkey FOREIGN KEY (binding_id) REFERENCES platform_channel_directory_state(binding_id);
+
+
+--
+-- Name: platform_channel_download_settings platform_channel_download_settings_updated_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_channel_download_settings
+    ADD CONSTRAINT platform_channel_download_settings_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES platform_accounts(id) ON DELETE SET NULL;
+
+
+--
+-- Name: platform_channel_group_candidates platform_channel_group_candidates_binding_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_channel_group_candidates
+    ADD CONSTRAINT platform_channel_group_candidates_binding_id_fkey FOREIGN KEY (binding_id) REFERENCES platform_channel_bindings(id);
+
+
+--
+-- Name: platform_channel_observed_chats platform_channel_observed_chats_binding_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_channel_observed_chats
+    ADD CONSTRAINT platform_channel_observed_chats_binding_id_fkey FOREIGN KEY (binding_id) REFERENCES platform_channel_bindings(id);
+
+
+--
+-- Name: platform_community_settings platform_community_settings_updated_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_community_settings
+    ADD CONSTRAINT platform_community_settings_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES platform_accounts(id) ON DELETE SET NULL;
+
+
+--
+-- Name: platform_credit_ledger platform_credit_ledger_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_credit_ledger
+    ADD CONSTRAINT platform_credit_ledger_account_id_fkey FOREIGN KEY (account_id) REFERENCES platform_credit_wallets(account_id);
+
+
+--
+-- Name: platform_credit_ledger platform_credit_ledger_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_credit_ledger
+    ADD CONSTRAINT platform_credit_ledger_agent_id_fkey FOREIGN KEY (agent_id) REFERENCES platform_agents(id);
+
+
+--
+-- Name: platform_credit_ledger platform_credit_ledger_image_generation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_credit_ledger
+    ADD CONSTRAINT platform_credit_ledger_image_generation_id_fkey FOREIGN KEY (image_generation_id) REFERENCES platform_image_generations(id);
+
+
+--
+-- Name: platform_credit_ledger platform_credit_ledger_operator_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_credit_ledger
+    ADD CONSTRAINT platform_credit_ledger_operator_id_fkey FOREIGN KEY (operator_id) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_credit_ledger platform_credit_ledger_usage_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_credit_ledger
+    ADD CONSTRAINT platform_credit_ledger_usage_id_fkey FOREIGN KEY (usage_id) REFERENCES platform_model_usage(id);
+
+
+--
+-- Name: platform_credit_ledger platform_credit_ledger_video_generation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_credit_ledger
+    ADD CONSTRAINT platform_credit_ledger_video_generation_id_fkey FOREIGN KEY (video_generation_id) REFERENCES platform_video_generations(id);
+
+
+--
+-- Name: platform_credit_settings platform_credit_settings_updated_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_credit_settings
+    ADD CONSTRAINT platform_credit_settings_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_credit_wallets platform_credit_wallets_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_credit_wallets
+    ADD CONSTRAINT platform_credit_wallets_account_id_fkey FOREIGN KEY (account_id) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_default_plugin_settings platform_default_plugin_settings_plugin_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_default_plugin_settings
+    ADD CONSTRAINT platform_default_plugin_settings_plugin_id_fkey FOREIGN KEY (plugin_id) REFERENCES platform_plugins(id);
+
+
+--
+-- Name: platform_default_plugin_settings platform_default_plugin_settings_updated_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_default_plugin_settings
+    ADD CONSTRAINT platform_default_plugin_settings_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_developer_mode_settings platform_developer_mode_settings_updated_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_developer_mode_settings
+    ADD CONSTRAINT platform_developer_mode_settings_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES platform_accounts(id) ON DELETE SET NULL;
+
+
+--
+-- Name: platform_dingtalk_registrations platform_dingtalk_registrations_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_dingtalk_registrations
+    ADD CONSTRAINT platform_dingtalk_registrations_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_dingtalk_registrations platform_dingtalk_registrations_workspace_id_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_dingtalk_registrations
+    ADD CONSTRAINT platform_dingtalk_registrations_workspace_id_agent_id_fkey FOREIGN KEY (workspace_id, agent_id) REFERENCES platform_agents(workspace_id, id);
+
+
+--
+-- Name: platform_plugin_connections platform_employee_plugin_acco_workspace_id_plugin_id_plugi_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_plugin_connections
+    ADD CONSTRAINT platform_employee_plugin_acco_workspace_id_plugin_id_plugi_fkey FOREIGN KEY (plugin_id, plugin_version_id) REFERENCES platform_plugin_versions(plugin_id, id);
+
+
+--
+-- Name: platform_plugin_connections platform_employee_plugin_accounts_workspace_id_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_plugin_connections
+    ADD CONSTRAINT platform_employee_plugin_accounts_workspace_id_agent_id_fkey FOREIGN KEY (workspace_id, agent_id) REFERENCES platform_agents(workspace_id, id);
+
+
+--
+-- Name: platform_feishu_permission_checks platform_feishu_permission_checks_binding_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_feishu_permission_checks
+    ADD CONSTRAINT platform_feishu_permission_checks_binding_id_fkey FOREIGN KEY (binding_id) REFERENCES platform_channel_bindings(id) ON DELETE CASCADE;
+
+
+--
+-- Name: platform_feishu_registrations platform_feishu_registrations_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_feishu_registrations
+    ADD CONSTRAINT platform_feishu_registrations_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_feishu_registrations platform_feishu_registrations_workspace_id_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_feishu_registrations
+    ADD CONSTRAINT platform_feishu_registrations_workspace_id_agent_id_fkey FOREIGN KEY (workspace_id, agent_id) REFERENCES platform_agents(workspace_id, id);
+
+
+--
+-- Name: platform_group_sharing_edges platform_group_sharing_edges_policy_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_group_sharing_edges
+    ADD CONSTRAINT platform_group_sharing_edges_policy_id_fkey FOREIGN KEY (policy_id) REFERENCES platform_group_sharing_policies(id) ON DELETE CASCADE;
+
+
+--
+-- Name: platform_group_sharing_policies platform_group_sharing_policies_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_group_sharing_policies
+    ADD CONSTRAINT platform_group_sharing_policies_agent_id_fkey FOREIGN KEY (agent_id) REFERENCES platform_agents(id);
+
+
+--
+-- Name: platform_group_sharing_policies platform_group_sharing_policies_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_group_sharing_policies
+    ADD CONSTRAINT platform_group_sharing_policies_created_by_fkey FOREIGN KEY (created_by) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_group_sharing_policies platform_group_sharing_policies_updated_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_group_sharing_policies
+    ADD CONSTRAINT platform_group_sharing_policies_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_group_sharing_policies platform_group_sharing_policies_workspace_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_group_sharing_policies
+    ADD CONSTRAINT platform_group_sharing_policies_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES platform_workspaces(id);
+
+
+--
+-- Name: platform_group_sharing_policy_events platform_group_sharing_policy_events_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_group_sharing_policy_events
+    ADD CONSTRAINT platform_group_sharing_policy_events_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_group_sharing_policy_events platform_group_sharing_policy_events_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_group_sharing_policy_events
+    ADD CONSTRAINT platform_group_sharing_policy_events_agent_id_fkey FOREIGN KEY (agent_id) REFERENCES platform_agents(id);
+
+
+--
+-- Name: platform_group_sharing_policy_events platform_group_sharing_policy_events_workspace_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_group_sharing_policy_events
+    ADD CONSTRAINT platform_group_sharing_policy_events_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES platform_workspaces(id);
+
+
+--
+-- Name: platform_image_generation_config_versions platform_image_generation_config_versions_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_image_generation_config_versions
+    ADD CONSTRAINT platform_image_generation_config_versions_created_by_fkey FOREIGN KEY (created_by) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_image_generation_config_versions platform_image_generation_config_versions_plugin_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_image_generation_config_versions
+    ADD CONSTRAINT platform_image_generation_config_versions_plugin_id_fkey FOREIGN KEY (plugin_id) REFERENCES platform_default_plugin_settings(plugin_id);
+
+
+--
+-- Name: platform_image_generation_inputs platform_image_generation_inputs_generation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_image_generation_inputs
+    ADD CONSTRAINT platform_image_generation_inputs_generation_id_fkey FOREIGN KEY (generation_id) REFERENCES platform_image_generations(id) ON DELETE CASCADE;
+
+
+--
+-- Name: platform_image_generations platform_image_generations_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_image_generations
+    ADD CONSTRAINT platform_image_generations_input_id_fkey FOREIGN KEY (input_id) REFERENCES manager_inputs(id);
+
+
+--
+-- Name: platform_image_generations platform_image_generations_payer_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_image_generations
+    ADD CONSTRAINT platform_image_generations_payer_account_id_fkey FOREIGN KEY (payer_account_id) REFERENCES platform_credit_wallets(account_id);
+
+
+--
+-- Name: platform_image_generations platform_image_generations_plugin_id_config_version_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_image_generations
+    ADD CONSTRAINT platform_image_generations_plugin_id_config_version_fkey FOREIGN KEY (plugin_id, config_version) REFERENCES platform_image_generation_config_versions(plugin_id, version);
+
+
+--
+-- Name: platform_image_generations platform_image_generations_plugin_id_plugin_version_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_image_generations
+    ADD CONSTRAINT platform_image_generations_plugin_id_plugin_version_id_fkey FOREIGN KEY (plugin_id, plugin_version_id) REFERENCES platform_plugin_versions(plugin_id, id);
+
+
+--
+-- Name: platform_image_generations platform_image_generations_resolved_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_image_generations
+    ADD CONSTRAINT platform_image_generations_resolved_by_fkey FOREIGN KEY (resolved_by) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_image_generations platform_image_generations_session_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_image_generations
+    ADD CONSTRAINT platform_image_generations_session_id_fkey FOREIGN KEY (session_id) REFERENCES manager_sessions(id);
+
+
+--
+-- Name: platform_image_generations platform_image_generations_task_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_image_generations
+    ADD CONSTRAINT platform_image_generations_task_id_fkey FOREIGN KEY (task_id) REFERENCES manager_tasks(id);
+
+
+--
+-- Name: platform_image_generations platform_image_generations_turn_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_image_generations
+    ADD CONSTRAINT platform_image_generations_turn_id_fkey FOREIGN KEY (turn_id) REFERENCES manager_turns(id);
+
+
+--
+-- Name: platform_image_generations platform_image_generations_workspace_id_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_image_generations
+    ADD CONSTRAINT platform_image_generations_workspace_id_agent_id_fkey FOREIGN KEY (workspace_id, agent_id) REFERENCES platform_agents(workspace_id, id);
+
+
+--
+-- Name: platform_invitation_deliveries platform_invitation_deliveries_invitation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_invitation_deliveries
+    ADD CONSTRAINT platform_invitation_deliveries_invitation_id_fkey FOREIGN KEY (invitation_id) REFERENCES platform_invitations(id);
+
+
+--
+-- Name: platform_invitation_redemptions platform_invitation_redemptions_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_invitation_redemptions
+    ADD CONSTRAINT platform_invitation_redemptions_account_id_fkey FOREIGN KEY (account_id) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_invitation_redemptions platform_invitation_redemptions_invitation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_invitation_redemptions
+    ADD CONSTRAINT platform_invitation_redemptions_invitation_id_fkey FOREIGN KEY (invitation_id) REFERENCES platform_invitations(id);
+
+
+--
+-- Name: platform_invitations platform_invitations_inviter_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_invitations
+    ADD CONSTRAINT platform_invitations_inviter_id_fkey FOREIGN KEY (inviter_id) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_invitations platform_invitations_workspace_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_invitations
+    ADD CONSTRAINT platform_invitations_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES platform_workspaces(id);
+
+
+--
+-- Name: platform_landing_page_settings platform_landing_page_settings_updated_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_landing_page_settings
+    ADD CONSTRAINT platform_landing_page_settings_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES platform_accounts(id) ON DELETE SET NULL;
+
+
+--
+-- Name: platform_local_first_run platform_local_first_run_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_local_first_run
+    ADD CONSTRAINT platform_local_first_run_account_id_fkey FOREIGN KEY (account_id) REFERENCES platform_accounts(id) ON DELETE CASCADE;
+
+
+--
+-- Name: platform_local_first_run platform_local_first_run_workspace_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_local_first_run
+    ADD CONSTRAINT platform_local_first_run_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES platform_workspaces(id) ON DELETE CASCADE;
+
+
+--
+-- Name: platform_mail_settings platform_mail_settings_updated_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_mail_settings
+    ADD CONSTRAINT platform_mail_settings_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_market_onboarding_settings platform_market_onboarding_settings_updated_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_market_onboarding_settings
+    ADD CONSTRAINT platform_market_onboarding_settings_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES platform_accounts(id) ON DELETE SET NULL;
+
+
+--
+-- Name: platform_mcp_network_settings platform_mcp_network_settings_updated_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_mcp_network_settings
+    ADD CONSTRAINT platform_mcp_network_settings_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES platform_accounts(id) ON DELETE SET NULL;
+
+
+--
+-- Name: platform_members platform_members_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_members
+    ADD CONSTRAINT platform_members_user_id_fkey FOREIGN KEY (user_id) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_members platform_members_workspace_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_members
+    ADD CONSTRAINT platform_members_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES platform_workspaces(id);
+
+
+--
+-- Name: platform_model_probe_leases platform_model_probe_leases_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_model_probe_leases
+    ADD CONSTRAINT platform_model_probe_leases_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_model_probe_leases platform_model_probe_leases_workspace_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_model_probe_leases
+    ADD CONSTRAINT platform_model_probe_leases_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES platform_workspaces(id);
+
+
+--
+-- Name: platform_model_profile_versions platform_model_profile_versions_workspace_id_profile_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_model_profile_versions
+    ADD CONSTRAINT platform_model_profile_versions_workspace_id_profile_id_fkey FOREIGN KEY (workspace_id, profile_id) REFERENCES platform_model_profiles(workspace_id, id);
+
+
+--
+-- Name: platform_model_profiles platform_model_profiles_workspace_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_model_profiles
+    ADD CONSTRAINT platform_model_profiles_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES platform_workspaces(id);
+
+
+--
+-- Name: platform_model_test_receipts platform_model_test_receipts_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_model_test_receipts
+    ADD CONSTRAINT platform_model_test_receipts_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_model_test_receipts platform_model_test_receipts_workspace_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_model_test_receipts
+    ADD CONSTRAINT platform_model_test_receipts_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES platform_workspaces(id);
+
+
+--
+-- Name: platform_model_test_receipts platform_model_test_receipts_workspace_id_profile_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_model_test_receipts
+    ADD CONSTRAINT platform_model_test_receipts_workspace_id_profile_id_fkey FOREIGN KEY (workspace_id, profile_id) REFERENCES platform_model_profiles(workspace_id, id);
+
+
+--
+-- Name: platform_model_test_receipts platform_model_test_receipts_workspace_id_used_profile_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_model_test_receipts
+    ADD CONSTRAINT platform_model_test_receipts_workspace_id_used_profile_id_fkey FOREIGN KEY (workspace_id, used_profile_id) REFERENCES platform_model_profiles(workspace_id, id);
+
+
+--
+-- Name: platform_model_usage platform_model_usage_model_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_model_usage
+    ADD CONSTRAINT platform_model_usage_model_id_fkey FOREIGN KEY (model_id) REFERENCES platform_proxy_models(id);
+
+
+--
+-- Name: platform_model_usage platform_model_usage_payer_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_model_usage
+    ADD CONSTRAINT platform_model_usage_payer_account_id_fkey FOREIGN KEY (payer_account_id) REFERENCES platform_credit_wallets(account_id);
+
+
+--
+-- Name: platform_model_usage platform_model_usage_resolved_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_model_usage
+    ADD CONSTRAINT platform_model_usage_resolved_by_fkey FOREIGN KEY (resolved_by) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_model_usage platform_model_usage_workspace_id_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_model_usage
+    ADD CONSTRAINT platform_model_usage_workspace_id_agent_id_fkey FOREIGN KEY (workspace_id, agent_id) REFERENCES platform_agents(workspace_id, id);
+
+
+--
+-- Name: platform_oauth_app_configs platform_oauth_app_configs_updated_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_oauth_app_configs
+    ADD CONSTRAINT platform_oauth_app_configs_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES platform_accounts(id) ON DELETE SET NULL;
+
+
+--
+-- Name: platform_plugin_authorizations platform_plugin_authorization_plugin_id_definition_version_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_plugin_authorizations
+    ADD CONSTRAINT platform_plugin_authorization_plugin_id_definition_version_fkey FOREIGN KEY (plugin_id, definition_version_id) REFERENCES platform_plugin_versions(plugin_id, id);
+
+
+--
+-- Name: platform_plugin_authorizations platform_plugin_authorizations_workspace_id_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_plugin_authorizations
+    ADD CONSTRAINT platform_plugin_authorizations_workspace_id_agent_id_fkey FOREIGN KEY (workspace_id, agent_id) REFERENCES platform_agents(workspace_id, id);
+
+
+--
+-- Name: platform_plugin_authorizations platform_plugin_authorizations_workspace_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_plugin_authorizations
+    ADD CONSTRAINT platform_plugin_authorizations_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES platform_workspaces(id);
+
+
+--
+-- Name: platform_plugin_oauth_attempts platform_plugin_oauth_attempts_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_plugin_oauth_attempts
+    ADD CONSTRAINT platform_plugin_oauth_attempts_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_plugin_oauth_attempts platform_plugin_oauth_attempts_plugin_id_plugin_version_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_plugin_oauth_attempts
+    ADD CONSTRAINT platform_plugin_oauth_attempts_plugin_id_plugin_version_id_fkey FOREIGN KEY (plugin_id, plugin_version_id) REFERENCES platform_plugin_versions(plugin_id, id);
+
+
+--
+-- Name: platform_plugin_oauth_attempts platform_plugin_oauth_attempts_workspace_id_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_plugin_oauth_attempts
+    ADD CONSTRAINT platform_plugin_oauth_attempts_workspace_id_agent_id_fkey FOREIGN KEY (workspace_id, agent_id) REFERENCES platform_agents(workspace_id, id);
+
+
+--
+-- Name: platform_plugin_oauth_attempts platform_plugin_oauth_attempts_workspace_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_plugin_oauth_attempts
+    ADD CONSTRAINT platform_plugin_oauth_attempts_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES platform_workspaces(id);
+
+
+--
+-- Name: platform_plugin_oauth_clients platform_plugin_oauth_clients_workspace_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_plugin_oauth_clients
+    ADD CONSTRAINT platform_plugin_oauth_clients_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES platform_workspaces(id);
+
+
+--
+-- Name: platform_plugin_versions platform_plugin_versions_oauth_client_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_plugin_versions
+    ADD CONSTRAINT platform_plugin_versions_oauth_client_id_fkey FOREIGN KEY (oauth_client_id) REFERENCES platform_plugin_oauth_clients(id);
+
+
+--
+-- Name: platform_plugin_versions platform_plugin_versions_plugin_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_plugin_versions
+    ADD CONSTRAINT platform_plugin_versions_plugin_id_fkey FOREIGN KEY (plugin_id) REFERENCES platform_plugins(id);
+
+
+--
+-- Name: platform_plugin_versions platform_plugin_versions_workspace_id_plugin_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_plugin_versions
+    ADD CONSTRAINT platform_plugin_versions_workspace_id_plugin_id_fkey FOREIGN KEY (workspace_id, plugin_id) REFERENCES platform_plugins(workspace_id, id);
+
+
+--
+-- Name: platform_plugins platform_plugins_current_version_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_plugins
+    ADD CONSTRAINT platform_plugins_current_version_fk FOREIGN KEY (workspace_id, id, current_version_id) REFERENCES platform_plugin_versions(workspace_id, plugin_id, id) DEFERRABLE INITIALLY DEFERRED;
+
+
+--
+-- Name: platform_plugins platform_plugins_id_current_version_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_plugins
+    ADD CONSTRAINT platform_plugins_id_current_version_id_fkey FOREIGN KEY (id, current_version_id) REFERENCES platform_plugin_versions(plugin_id, id) DEFERRABLE INITIALLY DEFERRED;
+
+
+--
+-- Name: platform_plugins platform_plugins_workspace_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_plugins
+    ADD CONSTRAINT platform_plugins_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES platform_workspaces(id);
+
+
+--
+-- Name: platform_proxy_models platform_proxy_models_updated_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_proxy_models
+    ADD CONSTRAINT platform_proxy_models_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_referral_attributions platform_referral_attributions_new_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_referral_attributions
+    ADD CONSTRAINT platform_referral_attributions_new_account_id_fkey FOREIGN KEY (new_account_id) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_referral_attributions platform_referral_attributions_referral_code_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_referral_attributions
+    ADD CONSTRAINT platform_referral_attributions_referral_code_fkey FOREIGN KEY (referral_code) REFERENCES platform_referral_links(code);
+
+
+--
+-- Name: platform_referral_links platform_referral_links_inviter_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_referral_links
+    ADD CONSTRAINT platform_referral_links_inviter_account_id_fkey FOREIGN KEY (inviter_account_id) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_removed_members platform_removed_members_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_removed_members
+    ADD CONSTRAINT platform_removed_members_account_id_fkey FOREIGN KEY (account_id) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_removed_members platform_removed_members_workspace_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_removed_members
+    ADD CONSTRAINT platform_removed_members_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES platform_workspaces(id);
+
+
+--
+-- Name: platform_sessions platform_sessions_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_sessions
+    ADD CONSTRAINT platform_sessions_account_id_fkey FOREIGN KEY (account_id) REFERENCES platform_accounts(id) ON DELETE CASCADE;
+
+
+--
+-- Name: platform_site_settings platform_site_settings_updated_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_site_settings
+    ADD CONSTRAINT platform_site_settings_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES platform_accounts(id) ON DELETE SET NULL;
+
+
+--
+-- Name: platform_skill_imports platform_skill_imports_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_skill_imports
+    ADD CONSTRAINT platform_skill_imports_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_skill_imports platform_skill_imports_workspace_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_skill_imports
+    ADD CONSTRAINT platform_skill_imports_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES platform_workspaces(id);
+
+
+--
+-- Name: platform_skill_imports platform_skill_imports_workspace_id_published_skill_id_pub_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_skill_imports
+    ADD CONSTRAINT platform_skill_imports_workspace_id_published_skill_id_pub_fkey FOREIGN KEY (workspace_id, published_skill_id, published_version_id) REFERENCES platform_skill_versions(workspace_id, skill_id, id);
+
+
+--
+-- Name: platform_skill_versions platform_skill_versions_skill_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_skill_versions
+    ADD CONSTRAINT platform_skill_versions_skill_id_fkey FOREIGN KEY (skill_id) REFERENCES platform_skills(id);
+
+
+--
+-- Name: platform_skill_versions platform_skill_versions_workspace_id_skill_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_skill_versions
+    ADD CONSTRAINT platform_skill_versions_workspace_id_skill_id_fkey FOREIGN KEY (workspace_id, skill_id) REFERENCES platform_skills(workspace_id, id);
+
+
+--
+-- Name: platform_skills platform_skills_current_version_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_skills
+    ADD CONSTRAINT platform_skills_current_version_fk FOREIGN KEY (workspace_id, id, current_version_id) REFERENCES platform_skill_versions(workspace_id, skill_id, id) DEFERRABLE INITIALLY DEFERRED;
+
+
+--
+-- Name: platform_skills platform_skills_id_current_version_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_skills
+    ADD CONSTRAINT platform_skills_id_current_version_id_fkey FOREIGN KEY (id, current_version_id) REFERENCES platform_skill_versions(skill_id, id) DEFERRABLE INITIALLY DEFERRED;
+
+
+--
+-- Name: platform_skills platform_skills_workspace_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_skills
+    ADD CONSTRAINT platform_skills_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES platform_workspaces(id);
+
+
+--
+-- Name: platform_task_link_settings platform_task_link_settings_updated_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_task_link_settings
+    ADD CONSTRAINT platform_task_link_settings_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES platform_accounts(id) ON DELETE SET NULL;
+
+
+--
+-- Name: platform_timezone_settings platform_timezone_settings_updated_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_timezone_settings
+    ADD CONSTRAINT platform_timezone_settings_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES platform_accounts(id) ON DELETE SET NULL;
+
+
+--
+-- Name: platform_video_generation_configs platform_video_generation_configs_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_video_generation_configs
+    ADD CONSTRAINT platform_video_generation_configs_created_by_fkey FOREIGN KEY (created_by) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_video_generation_configs platform_video_generation_configs_plugin_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_video_generation_configs
+    ADD CONSTRAINT platform_video_generation_configs_plugin_id_fkey FOREIGN KEY (plugin_id) REFERENCES platform_default_plugin_settings(plugin_id);
+
+
+--
+-- Name: platform_video_generations platform_video_generations_card_task_id_card_edition_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_video_generations
+    ADD CONSTRAINT platform_video_generations_card_task_id_card_edition_fkey FOREIGN KEY (card_task_id, card_edition) REFERENCES manager_task_card_editions(task_id, edition) MATCH FULL;
+
+
+--
+-- Name: platform_video_generations platform_video_generations_input_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_video_generations
+    ADD CONSTRAINT platform_video_generations_input_id_fkey FOREIGN KEY (input_id) REFERENCES manager_inputs(id);
+
+
+--
+-- Name: platform_video_generations platform_video_generations_payer_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_video_generations
+    ADD CONSTRAINT platform_video_generations_payer_account_id_fkey FOREIGN KEY (payer_account_id) REFERENCES platform_credit_wallets(account_id);
+
+
+--
+-- Name: platform_video_generations platform_video_generations_plugin_id_config_version_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_video_generations
+    ADD CONSTRAINT platform_video_generations_plugin_id_config_version_fkey FOREIGN KEY (plugin_id, config_version) REFERENCES platform_video_generation_configs(plugin_id, version);
+
+
+--
+-- Name: platform_video_generations platform_video_generations_reviewed_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_video_generations
+    ADD CONSTRAINT platform_video_generations_reviewed_by_fkey FOREIGN KEY (reviewed_by) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_video_generations platform_video_generations_session_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_video_generations
+    ADD CONSTRAINT platform_video_generations_session_id_fkey FOREIGN KEY (session_id) REFERENCES manager_sessions(id);
+
+
+--
+-- Name: platform_video_generations platform_video_generations_task_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_video_generations
+    ADD CONSTRAINT platform_video_generations_task_id_fkey FOREIGN KEY (task_id) REFERENCES manager_tasks(id);
+
+
+--
+-- Name: platform_video_generations platform_video_generations_workspace_id_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_video_generations
+    ADD CONSTRAINT platform_video_generations_workspace_id_agent_id_fkey FOREIGN KEY (workspace_id, agent_id) REFERENCES platform_agents(workspace_id, id);
+
+
+--
+-- Name: platform_web_group_agents platform_web_group_agents_workspace_id_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_web_group_agents
+    ADD CONSTRAINT platform_web_group_agents_workspace_id_agent_id_fkey FOREIGN KEY (workspace_id, agent_id) REFERENCES platform_agents(workspace_id, id);
+
+
+--
+-- Name: platform_web_group_agents platform_web_group_agents_workspace_id_group_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_web_group_agents
+    ADD CONSTRAINT platform_web_group_agents_workspace_id_group_id_fkey FOREIGN KEY (workspace_id, group_id) REFERENCES platform_web_groups(workspace_id, id);
+
+
+--
+-- Name: platform_web_group_members platform_web_group_members_workspace_id_group_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_web_group_members
+    ADD CONSTRAINT platform_web_group_members_workspace_id_group_id_fkey FOREIGN KEY (workspace_id, group_id) REFERENCES platform_web_groups(workspace_id, id);
+
+
+--
+-- Name: platform_web_group_members platform_web_group_members_workspace_id_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_web_group_members
+    ADD CONSTRAINT platform_web_group_members_workspace_id_user_id_fkey FOREIGN KEY (workspace_id, user_id) REFERENCES platform_members(workspace_id, user_id);
+
+
+--
+-- Name: platform_web_groups platform_web_groups_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_web_groups
+    ADD CONSTRAINT platform_web_groups_created_by_fkey FOREIGN KEY (created_by) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_web_groups platform_web_groups_workspace_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_web_groups
+    ADD CONSTRAINT platform_web_groups_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES platform_workspaces(id);
+
+
+--
+-- Name: platform_wechat_draft_settings platform_wechat_draft_settings_updated_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_wechat_draft_settings
+    ADD CONSTRAINT platform_wechat_draft_settings_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES platform_accounts(id) ON DELETE SET NULL;
+
+
+--
+-- Name: platform_wechat_employee_accounts platform_wechat_employee_accounts_plugin_version_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_wechat_employee_accounts
+    ADD CONSTRAINT platform_wechat_employee_accounts_plugin_version_id_fkey FOREIGN KEY (plugin_version_id) REFERENCES platform_plugin_versions(id);
+
+
+--
+-- Name: platform_wechat_employee_accounts platform_wechat_employee_accounts_workspace_id_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_wechat_employee_accounts
+    ADD CONSTRAINT platform_wechat_employee_accounts_workspace_id_agent_id_fkey FOREIGN KEY (workspace_id, agent_id) REFERENCES platform_agents(workspace_id, id) ON DELETE CASCADE;
+
+
+--
+-- Name: platform_wechat_package_bindings platform_wechat_package_bindi_workspace_id_agent_id_bindin_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_wechat_package_bindings
+    ADD CONSTRAINT platform_wechat_package_bindi_workspace_id_agent_id_bindin_fkey FOREIGN KEY (workspace_id, agent_id, binding_id) REFERENCES platform_wechat_employee_accounts(workspace_id, agent_id, id) ON DELETE CASCADE;
+
+
+--
+-- Name: platform_wechat_package_bindings platform_wechat_package_bindi_workspace_id_agent_id_packag_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_wechat_package_bindings
+    ADD CONSTRAINT platform_wechat_package_bindi_workspace_id_agent_id_packag_fkey FOREIGN KEY (workspace_id, agent_id, package_id) REFERENCES platform_capability_packages(workspace_id, agent_id, id) ON DELETE CASCADE;
+
+
+--
+-- Name: platform_wecom_contacts platform_wecom_contacts_binding_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_wecom_contacts
+    ADD CONSTRAINT platform_wecom_contacts_binding_id_fkey FOREIGN KEY (binding_id) REFERENCES platform_channel_bindings(id) ON DELETE CASCADE;
+
+
+--
+-- Name: platform_wecom_control_events platform_wecom_control_events_binding_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_wecom_control_events
+    ADD CONSTRAINT platform_wecom_control_events_binding_id_fkey FOREIGN KEY (binding_id) REFERENCES platform_channel_bindings(id) ON DELETE CASCADE;
+
+
+--
+-- Name: platform_wecom_group_refresh_jobs platform_wecom_group_refresh_jobs_binding_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_wecom_group_refresh_jobs
+    ADD CONSTRAINT platform_wecom_group_refresh_jobs_binding_id_fkey FOREIGN KEY (binding_id) REFERENCES platform_channel_bindings(id);
+
+
+--
+-- Name: platform_wecom_group_refresh_jobs platform_wecom_group_refresh_jobs_requested_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_wecom_group_refresh_jobs
+    ADD CONSTRAINT platform_wecom_group_refresh_jobs_requested_by_fkey FOREIGN KEY (requested_by) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_wecom_identity_mappings platform_wecom_identity_mappings_binding_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_wecom_identity_mappings
+    ADD CONSTRAINT platform_wecom_identity_mappings_binding_id_fkey FOREIGN KEY (binding_id) REFERENCES platform_channel_bindings(id) ON DELETE CASCADE;
+
+
+--
+-- Name: platform_wecom_identity_mappings platform_wecom_identity_mappings_verification_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_wecom_identity_mappings
+    ADD CONSTRAINT platform_wecom_identity_mappings_verification_id_fkey FOREIGN KEY (verification_id) REFERENCES platform_wecom_verifications(id);
+
+
+--
+-- Name: platform_wecom_verification_attempts platform_wecom_verification_attempts_binding_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_wecom_verification_attempts
+    ADD CONSTRAINT platform_wecom_verification_attempts_binding_id_fkey FOREIGN KEY (binding_id) REFERENCES platform_channel_bindings(id) ON DELETE CASCADE;
+
+
+--
+-- Name: platform_wecom_verifications platform_wecom_verifications_binding_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_wecom_verifications
+    ADD CONSTRAINT platform_wecom_verifications_binding_id_fkey FOREIGN KEY (binding_id) REFERENCES platform_channel_bindings(id) ON DELETE CASCADE;
+
+
+--
+-- Name: platform_wecom_verifications platform_wecom_verifications_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_wecom_verifications
+    ADD CONSTRAINT platform_wecom_verifications_created_by_fkey FOREIGN KEY (created_by) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_work_receivers platform_work_receivers_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_work_receivers
+    ADD CONSTRAINT platform_work_receivers_agent_id_fkey FOREIGN KEY (agent_id) REFERENCES platform_agents(id);
+
+
+--
+-- Name: platform_workspace_mcp_events platform_workspace_mcp_events_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_workspace_mcp_events
+    ADD CONSTRAINT platform_workspace_mcp_events_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_workspace_mcp_events platform_workspace_mcp_events_workspace_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_workspace_mcp_events
+    ADD CONSTRAINT platform_workspace_mcp_events_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES platform_workspace_mcp_links(workspace_id);
+
+
+--
+-- Name: platform_workspace_mcp_links platform_workspace_mcp_links_workspace_id_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_workspace_mcp_links
+    ADD CONSTRAINT platform_workspace_mcp_links_workspace_id_actor_id_fkey FOREIGN KEY (workspace_id, actor_id) REFERENCES platform_accounts(mcp_workspace_id, id);
+
+
+--
+-- Name: platform_workspace_mcp_links platform_workspace_mcp_links_workspace_id_actor_id_fkey1; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_workspace_mcp_links
+    ADD CONSTRAINT platform_workspace_mcp_links_workspace_id_actor_id_fkey1 FOREIGN KEY (workspace_id, actor_id) REFERENCES platform_members(workspace_id, user_id);
+
+
+--
+-- Name: platform_workspace_mcp_links platform_workspace_mcp_links_workspace_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_workspace_mcp_links
+    ADD CONSTRAINT platform_workspace_mcp_links_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES platform_workspaces(id);
+
+
+--
+-- Name: platform_workspaces platform_workspaces_id_assistant_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_workspaces
+    ADD CONSTRAINT platform_workspaces_id_assistant_agent_id_fkey FOREIGN KEY (id, assistant_agent_id) REFERENCES platform_agents(workspace_id, id) ON DELETE SET NULL (assistant_agent_id);
+
+
+--
+-- Name: platform_workspaces platform_workspaces_personal_owner_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_workspaces
+    ADD CONSTRAINT platform_workspaces_personal_owner_id_fkey FOREIGN KEY (personal_owner_id) REFERENCES platform_accounts(id);
+
+
+--
+-- Name: platform_xiaohongshu_employee_bindings platform_xiaohongshu_employee_bindin_workspace_id_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_xiaohongshu_employee_bindings
+    ADD CONSTRAINT platform_xiaohongshu_employee_bindin_workspace_id_agent_id_fkey FOREIGN KEY (workspace_id, agent_id) REFERENCES platform_agents(workspace_id, id) ON DELETE CASCADE;
+
+
+--
+-- Name: platform_xiaohongshu_employee_bindings platform_xiaohongshu_employee_bindings_bound_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_xiaohongshu_employee_bindings
+    ADD CONSTRAINT platform_xiaohongshu_employee_bindings_bound_by_fkey FOREIGN KEY (bound_by) REFERENCES platform_accounts(id) ON DELETE SET NULL;
+
+
+--
+-- Name: platform_xiaohongshu_package_bindings platform_xiaohongshu_package__workspace_id_agent_id_bindin_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_xiaohongshu_package_bindings
+    ADD CONSTRAINT platform_xiaohongshu_package__workspace_id_agent_id_bindin_fkey FOREIGN KEY (workspace_id, agent_id, binding_id) REFERENCES platform_xiaohongshu_employee_bindings(workspace_id, agent_id, id) ON DELETE CASCADE;
+
+
+--
+-- Name: platform_xiaohongshu_package_bindings platform_xiaohongshu_package__workspace_id_agent_id_packag_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_xiaohongshu_package_bindings
+    ADD CONSTRAINT platform_xiaohongshu_package__workspace_id_agent_id_packag_fkey FOREIGN KEY (workspace_id, agent_id, package_id) REFERENCES platform_capability_packages(workspace_id, agent_id, id) ON DELETE CASCADE;
+
+
+--
+-- Name: platform_xiaohongshu_scan_drafts platform_xiaohongshu_scan_drafts_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_xiaohongshu_scan_drafts
+    ADD CONSTRAINT platform_xiaohongshu_scan_drafts_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES platform_accounts(id) ON DELETE CASCADE;
+
+
+--
+-- Name: platform_xiaohongshu_scan_drafts platform_xiaohongshu_scan_drafts_workspace_id_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_xiaohongshu_scan_drafts
+    ADD CONSTRAINT platform_xiaohongshu_scan_drafts_workspace_id_agent_id_fkey FOREIGN KEY (workspace_id, agent_id) REFERENCES platform_agents(workspace_id, id) ON DELETE CASCADE;
+
+
+--
+-- Name: platform_plugin_connections plugin_connection_authorization_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY platform_plugin_connections
+    ADD CONSTRAINT plugin_connection_authorization_fk FOREIGN KEY (workspace_id, plugin_id, authorization_id) REFERENCES platform_plugin_authorizations(workspace_id, plugin_id, id);
+
+
+--
+-- PostgreSQL database dump complete
+--
+
+
+
+SET check_function_bodies = true;
+
+-- Initial singleton state rows
+INSERT INTO platform_admin_state(singleton) VALUES (true);
+INSERT INTO platform_assistant_settings(singleton) VALUES (true);
+INSERT INTO platform_channel_config_clock(id) VALUES (true);
+INSERT INTO platform_credit_settings(id) VALUES (1);
+INSERT INTO platform_developer_mode_settings(singleton) VALUES (true);
+INSERT INTO platform_market_onboarding_settings(singleton, reset_version) VALUES (true, 0);
+INSERT INTO platform_template_catalog_state VALUES (true, 0, '');
+INSERT INTO platform_timezone_settings(singleton, timezone) VALUES (true, 'Asia/Shanghai');

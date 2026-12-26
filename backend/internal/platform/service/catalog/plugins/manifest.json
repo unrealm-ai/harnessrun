@@ -1,0 +1,594 @@
+[
+  {
+    "key": "ffmpeg",
+    "name": "FFmpeg",
+    "description": "检查媒体格式、转码和提取音轨，无需连接账号。",
+    "endpoint": "cli://ffmpeg",
+    "auth": "none",
+    "tools": [],
+    "execution_kind": "cli",
+    "cli": {
+      "commands": [
+        "ffmpeg",
+        "ffprobe"
+      ],
+      "version": "debian-trixie",
+      "auth": {"type": "none"},
+      "skills": [
+        "ffmpeg-media"
+      ]
+    }
+  },
+  {
+    "key": "github-cli",
+    "name": "GitHub CLI",
+    "description": "使用Agent的个人访问令牌，通过原生 git 和 gh 操作 GitHub。",
+    "endpoint": "cli://gh",
+    "auth": "bearer",
+    "tools": [],
+    "execution_kind": "cli",
+    "cli": {
+      "commands": [
+        "gh"
+      ],
+      "version": "2.102.0",
+      "auth": {
+        "type": "token",
+        "provider": "github_pat",
+        "fields": [
+          {"key": "token", "zh": "GitHub 个人访问令牌", "en": "GitHub personal access token", "secret": true}
+        ]
+      },
+      "env": {
+        "GH_TOKEN": {"from": "token", "secret": true}
+      },
+      "config_dir": "GH_CONFIG_DIR",
+      "defaults": {"GH_NO_UPDATE_NOTIFIER": "1", "GH_PROMPT_DISABLED": "1"},
+      "skills": [
+        "github-files"
+      ]
+    }
+  },
+  {
+    "key": "feishu-cli",
+    "name": "飞书 CLI · Lark CLI",
+    "description": "以飞书自建应用身份访问获授权的资源，使用平台签发的短期令牌。",
+    "endpoint": "cli://lark-cli",
+    "auth": "bearer",
+    "tools": [],
+    "execution_kind": "cli",
+    "cli": {
+      "commands": [
+        "lark-cli"
+      ],
+      "version": "1.0.101",
+      "auth": {
+        "type": "custom",
+        "provider": "feishu_app",
+        "fields": [
+          {"key": "app_id", "zh": "飞书 App ID", "en": "Feishu App ID", "secret": false},
+          {"key": "app_secret", "zh": "飞书 App Secret", "en": "Feishu App Secret", "secret": true}
+        ]
+      },
+      "env": {
+        "LARKSUITE_CLI_APP_ID": {"from": "app_id"},
+        "LARKSUITE_CLI_TENANT_ACCESS_TOKEN": {"issued": "access_token", "secret": true},
+        "LARKSUITE_CLI_BRAND": {"value": "feishu"},
+        "LARKSUITE_CLI_STRICT_MODE": {"value": "bot"},
+        "LARKSUITE_CLI_DEFAULT_AS": {"value": "bot"}
+      },
+      "config_dir": "LARKSUITE_CLI_CONFIG_DIR",
+      "skills": [
+        "feishu-bot"
+      ]
+    }
+  },
+  {
+    "key": "video-generation",
+    "name": "官方文生视频",
+    "description": "生成 768P 短片，按请求秒数计费。",
+    "endpoint": "/mcp/platform-plugins/video-generation",
+    "auth": "none",
+    "tools": [
+      "generate_video"
+    ],
+    "execution_kind": "platform_managed",
+    "distribution": "all_agents",
+    "requires_configuration": true,
+    "handler_key": "video_generation",
+    "default_scenes": [
+      "direct",
+      "group",
+      "trigger"
+    ]
+  },
+  {
+    "key": "image-generation",
+    "name": "官方文生图",
+    "description": "生成一张可交付的图片，按平台单价计费。",
+    "endpoint": "/mcp/platform-plugins/image-generation",
+    "auth": "none",
+    "tools": [
+      "generate_image",
+      "edit_image"
+    ],
+    "execution_kind": "platform_managed",
+    "distribution": "all_agents",
+    "requires_configuration": true,
+    "handler_key": "image_generation",
+    "default_scenes": [
+      "direct",
+      "group",
+      "trigger",
+      "work"
+    ]
+  },
+  {
+    "key": "stock",
+    "name": "A 股行情快查",
+    "description": "社区公开行情，提供三大指数和个股快照。免认证，附上游报价时间。",
+    "endpoint": "https://mcp.pianam.cn/stock-mcp/mcp",
+    "auth": "none",
+    "tools": [
+      "query_index",
+      "query_stock_quote"
+    ],
+    "public_tools": [
+      {
+        "name": "query_stock_quote",
+        "description": "查询个股实时行情，支持股票代码（如 sh600519、600519）或名称（如 贵州茅台）。返回现价、涨跌额、涨跌幅、今开、昨收、最高、最低、成交量等数据。",
+        "input_schema": {
+          "properties": {
+            "stock": {
+              "type": "string",
+              "description": "股票代码或名称，如 \"sh600519\"、\"600519\"、\"贵州茅台\""
+            }
+          },
+          "required": [
+            "stock"
+          ],
+          "type": "object",
+          "additionalProperties": false
+        },
+        "schema_digest": "d98019a6eeaa3a3ccb58946424d87c9a074b8b39be7054e9b0ecfddad48a1441"
+      },
+      {
+        "name": "query_index",
+        "description": "查询A股三大指数实时行情，包括上证指数、深证成指、创业板指的点位、涨跌幅和市场整体趋势。",
+        "input_schema": {
+          "properties": {},
+          "type": "object",
+          "additionalProperties": false
+        },
+        "schema_digest": "99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa"
+      }
+    ]
+  },
+  {
+    "key": "hithink",
+    "name": "同花顺 A 股行情",
+    "description": "空间提供同花顺 API Key，查询 A 股现价、历史行情和财务指标。",
+    "endpoint": "https://fuyao.aicubes.cn/mcp/a-share",
+    "auth": "api_key",
+    "tools": [
+      "get_a_share_prices_snapshot",
+      "get_a_share_prices_historical",
+      "get_a_share_financials_indicators"
+    ],
+    "header": "X-api-key"
+  },
+  {
+    "key": "github",
+    "name": "GitHub",
+    "description": "使用个人访问令牌（PAT）或 GitHub 网页授权。查询 PR、Issue 和提交；有写权限时可建 Issue、评论、创建分支与 PR、推送工作分支。",
+    "endpoint": "https://api.githubcopilot.com/mcp/readonly",
+    "auth": "bearer",
+    "tools": [
+      "list_pull_requests",
+      "pull_request_read",
+      "list_issues",
+      "issue_read",
+      "list_commits",
+      "get_commit",
+      "github_create_issue",
+      "github_add_comment",
+      "github_create_pull_request",
+      "github_create_branch",
+      "github_push_commit"
+    ]
+  },
+  {
+    "key": "tavily",
+    "name": "Tavily 联网搜索",
+    "description": "使用 Tavily API Key 搜索资讯、提取网页正文、发现站点链接和抓取相关页面。",
+    "endpoint": "https://mcp.tavily.com/mcp",
+    "auth": "bearer",
+    "tools": [
+      "tavily_search",
+      "tavily_extract",
+      "tavily_map",
+      "tavily_crawl"
+    ]
+  },
+  {
+    "key": "exa",
+    "name": "Exa 公开资料检索",
+    "description": "检索公开网页及来源，匿名服务受供应商限流。",
+    "endpoint": "https://mcp.exa.ai/mcp",
+    "auth": "none",
+    "tools": [
+      "web_search_exa"
+    ],
+    "public_tools": [
+      {
+        "name": "web_search_exa",
+        "description": "Search the web for any topic and get clean, ready-to-use content.\n\n      Best for: Finding current information, news, facts, people, companies, or answering questions about any topic.\n      Returns: Clean text content from top search results.\n\n      Query tips:\n      describe the ideal page, not keywords. \"blog post comparing React and Vue performance\" not \"React vs Vue\".\n      Use category:people / category:company to search through Linkedin profiles / companies respectively.\n      If highlights are insufficient, follow up with web_fetch_exa on the best URLs.",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "query": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Natural language search query. Should be a semantically rich description of the ideal page, not just keywords. Optionally include category:<type> (company, people) to focus results — e.g. 'category:people John Doe software engineer'."
+            },
+            "numResults": {
+              "type": "number",
+              "description": "Number of search results to return (default: 10)."
+            },
+            "objective": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096,
+              "description": "Goal for this search turn; say which documents should rank first, which should be excluded, and what specific facts or figures to pull from them."
+            }
+          },
+          "required": [
+            "query",
+            "objective"
+          ],
+          "additionalProperties": false,
+          "$schema": "http://json-schema.org/draft-07/schema#"
+        },
+        "schema_digest": "37eca4517c8bf93f904ed6bbcc6977bfa2a538213ae743906cf7b42cb44ba619"
+      }
+    ]
+  },
+  {
+    "key": "zhipu",
+    "name": "智谱联网搜索",
+    "description": "使用支持联网搜索 MCP 的 GLM Coding Plan API Key。",
+    "endpoint": "https://open.bigmodel.cn/api/mcp/web_search_prime/mcp",
+    "auth": "bearer",
+    "tools": [
+      "webSearchPrime"
+    ]
+  },
+  {
+    "key": "feishu",
+    "name": "飞书云文档",
+    "description": "读取飞书云文档；有写权限时可创建新版文档、追加和编辑指定纯文本块。",
+    "endpoint": "https://mcp.feishu.cn/mcp",
+    "auth": "api_key",
+    "tools": [
+      "fetch-doc",
+      "list-docs",
+      "feishu_create_document",
+      "feishu_get_document_metadata",
+      "feishu_list_document_blocks",
+      "feishu_append_document_text",
+      "feishu_update_document_text"
+    ],
+    "header": "X-Lark-MCP-TAT"
+  },
+  {
+    "key": "tencent_meeting",
+    "name": "腾讯会议纪要",
+    "description": "使用腾讯会议个人 Token，查询已结束会议、录制和智能纪要。",
+    "endpoint": "https://mcp.meeting.tencent.com/mcp/wemeet-open/v1",
+    "auth": "api_key",
+    "tools": [
+      "get_user_ended_meetings",
+      "get_records_list",
+      "get_smart_minutes",
+      "get_transcripts_paragraphs",
+      "get_transcripts_details"
+    ],
+    "header": "X-Tencent-Meeting-Token"
+  },
+  {
+    "key": "dingtalk",
+    "name": "钉钉待办",
+    "description": "连接钉钉官方待办 MCP，使用授权账号可用的全部工具。",
+    "endpoint": "https://mcp-gw.dingtalk.com/mserver",
+    "auth": "api_key",
+    "header": "X-Kiko-Connection"
+  },
+  {
+    "key": "fxiaoke",
+    "name": "纷享销客 CRM",
+    "description": "使用企业提供的 MCP 服务地址和授权，只查询商机、客户和跟进记录。",
+    "endpoint": "https://open.fxiaoke.com/mcp",
+    "auth": "oauth",
+    "tools": [
+      "tenant_read_tools"
+    ]
+  },
+  {
+    "key": "amap",
+    "name": "高德地图",
+    "description": "输入高德 Web 服务 Key，查询门店、距离和拜访路线。",
+    "endpoint": "https://mcp.amap.com/mcp",
+    "auth": "api_key",
+    "tools": [
+      "maps_geo",
+      "maps_regeocode",
+      "maps_direction_driving",
+      "maps_distance",
+      "maps_text_search",
+      "maps_around_search"
+    ],
+    "header": "X-Kiko-Connection"
+  },
+  {
+    "key": "wechat-official-drafts",
+    "name": "微信公众号",
+    "description": "将图文保存至绑定公众号的草稿箱，不发表、不群发。",
+    "endpoint": "https://api.weixin.qq.com/cgi-bin/draft/add",
+    "auth": "api_key",
+    "header": "X-Kiko-Wechat-Account",
+    "tools": [
+      "wechat_create_draft"
+    ]
+  },
+  {
+    "key": "feishu-workbooks",
+    "name": "飞书表格",
+    "description": "读取和创建已授权电子表格和多维表格，写入明确的单元格区域或记录。",
+    "endpoint": "https://open.feishu.cn/open-apis",
+    "auth": "api_key",
+    "header": "X-Lark-MCP-TAT",
+    "tools": [
+      "feishu_list_spreadsheet_sheets",
+      "feishu_read_spreadsheet_range",
+      "feishu_list_bitable_tables",
+      "feishu_list_bitable_records",
+      "feishu_create_spreadsheet",
+      "feishu_update_spreadsheet_values",
+      "feishu_create_bitable",
+      "feishu_create_bitable_record",
+      "feishu_update_bitable_record"
+    ]
+  },
+  {
+    "key": "feishu-wiki",
+    "name": "飞书知识库",
+    "description": "浏览应用可见的知识空间和目录；有写权限时可建页面和改标题。",
+    "endpoint": "https://open.feishu.cn/open-apis",
+    "auth": "api_key",
+    "header": "X-Lark-MCP-TAT",
+    "tools": [
+      "feishu_list_wiki_spaces",
+      "feishu_list_wiki_nodes",
+      "feishu_create_wiki_page",
+      "feishu_rename_wiki_page"
+    ]
+  },
+  {
+    "key": "feishu-minutes",
+    "name": "飞书妙记",
+    "description": "读取指定妙记的资料和转写。",
+    "endpoint": "https://open.feishu.cn/open-apis",
+    "auth": "api_key",
+    "header": "X-Lark-MCP-TAT",
+    "tools": [
+      "feishu_get_minutes",
+      "feishu_get_minutes_transcript"
+    ]
+  },
+  {
+    "key": "feishu-meetings",
+    "name": "飞书会议",
+    "description": "读取应用权限范围内的指定会议。",
+    "endpoint": "https://open.feishu.cn/open-apis",
+    "auth": "api_key",
+    "header": "X-Lark-MCP-TAT",
+    "tools": [
+      "feishu_get_meeting"
+    ]
+  },
+  {
+    "key": "feishu-tasks",
+    "name": "飞书待办",
+    "description": "查看、创建和编辑应用获准的待办，不分派成员或添加提醒。",
+    "endpoint": "https://open.feishu.cn/open-apis",
+    "auth": "api_key",
+    "header": "X-Lark-MCP-TAT",
+    "tools": [
+      "feishu_list_tasks",
+      "feishu_get_task",
+      "feishu_create_task",
+      "feishu_update_task"
+    ]
+  },
+  {
+    "key": "feishu-approvals",
+    "name": "飞书审批",
+    "description": "按单号只读查询审批状态，不返回表单和附件。",
+    "endpoint": "https://open.feishu.cn/open-apis",
+    "auth": "api_key",
+    "header": "X-Lark-MCP-TAT",
+    "tools": [
+      "feishu_get_approval_status"
+    ]
+  },
+  {
+    "key": "feishu-calendar",
+    "name": "飞书日程",
+    "description": "查看日历和日程；有写权限时可创建和编辑日程，不添加参与人或发送通知。",
+    "endpoint": "https://open.feishu.cn/open-apis",
+    "auth": "api_key",
+    "header": "X-Lark-MCP-TAT",
+    "tools": [
+      "feishu_list_calendars",
+      "feishu_list_calendar_events",
+      "feishu_create_calendar_event",
+      "feishu_update_calendar_event"
+    ]
+  },
+  {
+    "key": "wecom-docs",
+    "name": "企微文档",
+    "description": "读取授权文档，并从已有素材新建、追加正文或改名。",
+    "endpoint": "https://qyapi.weixin.qq.com/cli",
+    "auth": "api_key",
+    "header": "X-Kiko-Wecom-Bot",
+    "tools": [
+      "wecom_search_documents",
+      "wecom_get_document",
+      "wecom_create_document",
+      "wecom_append_document",
+      "wecom_rename_document"
+    ]
+  },
+  {
+    "key": "wecom-workbooks",
+    "name": "企微表格",
+    "description": "查询在线表格与智能表格，新增子表、设置单元格、新建智能表格或写入记录。",
+    "endpoint": "https://qyapi.weixin.qq.com/cli",
+    "auth": "api_key",
+    "header": "X-Kiko-Wecom-Bot",
+    "tools": [
+      "wecom_list_spreadsheet_sheets",
+      "wecom_read_spreadsheet_range",
+      "wecom_list_smart_sheet_tables",
+      "wecom_list_smart_sheet_records",
+      "wecom_create_spreadsheet_tab",
+      "wecom_set_spreadsheet_cell",
+      "wecom_create_smart_sheet",
+      "wecom_add_smart_sheet_record",
+      "wecom_update_smart_sheet_record"
+    ]
+  },
+  {
+    "key": "wecom-smartpages",
+    "name": "企微智能文档",
+    "description": "读取、新建智能文档或修改页面名称，不等同于知识库。",
+    "endpoint": "https://qyapi.weixin.qq.com/cli",
+    "auth": "api_key",
+    "header": "X-Kiko-Wecom-Bot",
+    "tools": [
+      "wecom_get_smart_page",
+      "wecom_create_smart_page",
+      "wecom_rename_smart_page"
+    ]
+  },
+  {
+    "key": "wecom-meetings",
+    "name": "企微会议与纪要",
+    "description": "查询会议与获准纪要，或预约不邀请参会人的单次线上会议。",
+    "endpoint": "https://qyapi.weixin.qq.com/cli",
+    "auth": "api_key",
+    "header": "X-Kiko-Wecom-Bot",
+    "tools": [
+      "wecom_get_meeting",
+      "wecom_create_meeting"
+    ]
+  },
+  {
+    "key": "wecom-tasks",
+    "name": "企微待办",
+    "description": "查询、新建待办或修改标题与描述。",
+    "endpoint": "https://qyapi.weixin.qq.com/cli",
+    "auth": "api_key",
+    "header": "X-Kiko-Wecom-Bot",
+    "tools": [
+      "wecom_list_todos",
+      "wecom_get_todo",
+      "wecom_create_todo",
+      "wecom_update_todo"
+    ]
+  },
+  {
+    "key": "wecom-calendar",
+    "name": "企微日程",
+    "description": "查询日程，创建或编辑授权人无参会人的私人单次日程。",
+    "endpoint": "https://qyapi.weixin.qq.com/cli",
+    "auth": "api_key",
+    "header": "X-Kiko-Wecom-Bot",
+    "tools": [
+      "wecom_list_calendar_events",
+      "wecom_create_calendar_event",
+      "wecom_update_calendar_event"
+    ]
+  },
+  {
+    "key": "dingtalk-approvals",
+    "name": "钉钉应用审批",
+    "description": "按单号查询工作流审批状态，不读取审批表单。",
+    "endpoint": "https://api.dingtalk.com",
+    "auth": "api_key",
+    "header": "X-Kiko-DingTalk-App",
+    "tools": [
+      "dingtalk_get_approval_status"
+    ]
+  },
+  {
+    "key": "dingtalk-meetings",
+    "name": "钉钉应用会议",
+    "description": "读取指定会议的基本信息，不返回入会链接或人员资料。",
+    "endpoint": "https://api.dingtalk.com",
+    "auth": "api_key",
+    "header": "X-Kiko-DingTalk-App",
+    "tools": [
+      "dingtalk_get_meeting"
+    ]
+  },
+  {
+    "key": "dingtalk-docs",
+    "name": "钉钉文档",
+    "description": "连接钉钉官方文档 MCP，使用授权账号可用的全部工具。",
+    "endpoint": "https://mcp-gw.dingtalk.com/mserver",
+    "auth": "api_key",
+    "header": "X-Kiko-Connection"
+  },
+  {
+    "key": "dingtalk-sheets",
+    "name": "钉钉表格",
+    "description": "连接钉钉官方表格 MCP，使用授权账号可用的全部工具。",
+    "endpoint": "https://mcp-gw.dingtalk.com/mserver",
+    "auth": "api_key",
+    "header": "X-Kiko-Connection"
+  },
+  {
+    "key": "dingtalk-aitable",
+    "name": "钉钉 AI 表格",
+    "description": "连接钉钉官方 AI 表格 MCP，使用授权账号可用的全部工具。",
+    "endpoint": "https://mcp-gw.dingtalk.com/mserver",
+    "auth": "api_key",
+    "header": "X-Kiko-Connection"
+  },
+  {
+    "key": "dingtalk-calendar",
+    "name": "钉钉日程",
+    "description": "连接钉钉官方日历 MCP，使用授权账号可用的全部工具。",
+    "endpoint": "https://mcp-gw.dingtalk.com/mserver",
+    "auth": "api_key",
+    "header": "X-Kiko-Connection"
+  },
+  {
+    "key": "dingtalk-wiki",
+    "name": "钉钉知识库",
+    "description": "连接钉钉官方知识库 MCP，使用授权账号可用的全部工具。",
+    "endpoint": "https://mcp-gw.dingtalk.com/mserver",
+    "auth": "api_key",
+    "header": "X-Kiko-Connection"
+  },
+  {
+    "key": "dingtalk-minutes",
+    "name": "钉钉闪记",
+    "description": "连接钉钉官方闪记 MCP，使用授权账号可用的全部工具。",
+    "endpoint": "https://mcp-gw.dingtalk.com/mserver",
+    "auth": "api_key",
+    "header": "X-Kiko-Connection"
+  }
+]

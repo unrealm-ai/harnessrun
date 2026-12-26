@@ -1,0 +1,170 @@
+package taskdelegation
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestPublishedToolPolicyAndSchemas(t *testing.T) {
+	var tools []struct {
+		Name        string `json:"name"`
+		Description string `json:"description"`
+		Schema      struct {
+			Required             []string                   `json:"required"`
+			Properties           map[string]json.RawMessage `json:"properties"`
+			AdditionalProperties bool                       `json:"additionalProperties"`
+		} `json:"inputSchema"`
+	}
+	if err := json.Unmarshal(Tools, &tools); err != nil {
+		t.Fatal(err)
+	}
+	expected := map[string][]string{
+		"task_card_start_sub_session":   {"已有任务", "sub_session_id", "仅表示已受理", "同一请求不会重复下发", "结果不明先查原卡"},
+		"task_card_inspect_sub_session": {"执行事实", "无需子会话上报", "after_cursor"},
+		"task_card_send_to_sub_session": {"新增要求", "输入回执"},
+		"task_card_stop_sub_session":    {"请求停止", "保留原任务及产物"},
+		"send_task_detail_link":         {"当前获准的渠道会话", "用户明确要链接", "不返回网址", "别自行拼接", "成功后不重复", "明确失败时照常文字回告", "结果不明不要重发"},
+		"reply_with_files":              {"发回当前对话", "无需先调用 save_artifact_to_task_card", "任务回报只能从给出的产物候选中选", "发任务卡链接不用本工具"},
+		"create_session":                {"仅为当前员工", "默认只读", "已有任务的补充、查询或停止不用本工具", "不轮询等待", "自动轮次回报", "同一获准来源输入内参数完全相同", "不等于获准运行", "不是新授权", "绕过权限拒绝"},
+		"list_sessions":                 {"只查询本会话委派的任务", "先请用户澄清", "不要反复查询", "每页最多 20 项"},
+		"get_session":                   {"当前可见范围内没有匹配", "查询失败", "summary.status", "summary.result 仅描述所选轮次", "默认不读取正文", "include_messages=true", "分页不是轮询", "不证明已执行或生效"},
+		"supplement_task":               {"不新建任务", "原有限制继续有效", "尝试引导当前轮次", "简短说明记下了什么", "只有回执证实时", "不代表已开工或变更已应用", "不轮询", "同一获准来源输入内参数完全相同", "不授权运行其中的脚本", "不是新授权", "不得绕过权限拒绝"},
+		"stop_session":                  {"用户明确要停止这一已有任务", "不用于暂停或恢复", "受理停止不等于已停稳", "不会停止其委派任务", "重复调用可能停止期间新增的输入", "只查询同一任务", "没有用户再次明确要求，不再发起停止", "不能据此判断之前的停止是否生效"},
+	}
+	if len(tools) != len(expected) {
+		t.Fatal("unexpected tool set")
+	}
+	for _, tool := range tools {
+		name := strings.TrimPrefix(tool.Name, "task_delegation_")
+		phrases, ok := expected[name]
+		if !ok {
+			t.Fatalf("unexpected or duplicate tool %s", tool.Name)
+		}
+		delete(expected, name)
+		for _, phrase := range phrases {
+			if !strings.Contains(tool.Description, phrase) {
+				t.Errorf("%s missing policy %q", name, phrase)
+			}
+		}
+		if tool.Schema.AdditionalProperties {
+			t.Errorf("%s accepts caller-invented identity", name)
+		}
+		for _, key := range tool.Schema.Required {
+			if _, ok := tool.Schema.Properties[key]; !ok {
+				t.Errorf("%s missing required property %s", name, key)
+			}
+		}
+		if name == "send_task_detail_link" {
+			if !strings.Contains(string(tool.Schema.Properties["task_id"]), "回告只能选当前回告的卡") ||
+				!strings.Contains(string(tool.Schema.Properties["text"]), "随链接发送") ||
+				strings.Contains(tool.Description, "送达或已读") {
+				t.Error("task detail tool must identify the current report, avoid duplicate text and delegate delivery")
+			}
+		}
+		if name == "reply_with_files" {
+			if len(tool.Schema.Properties) != 1 || !slices.Equal(tool.Schema.Required, []string{"files"}) {
+				t.Fatal("reply_with_files must obtain routing and reply text from the active conversation, not caller arguments")
+			}
+			file := string(tool.Schema.Properties["files"])
+			for _, required := range []string{"project_file", "artifact", "项目内相对路径", "获准产物回执中的完整 ID"} {
+				if !strings.Contains(file, required) {
+					t.Errorf("attachment field guidance missing %q", required)
+				}
+			}
+		}
+		if name == "send_task_detail_link" && (len(tool.Schema.Properties) != 2 || len(tool.Schema.Properties["text"]) == 0 || len(tool.Schema.Required) != 1 || tool.Schema.Required[0] != "task_id") {
+			t.Errorf("task detail card must take only the exact task_id: %v", tool.Schema)
+		}
+		if name == "create_session" {
+			if _, ok := tool.Schema.Properties["request_key"]; ok {
+				t.Error("immediate creation exposes the server-generated request key")
+			}
+			if len(tool.Schema.Required) != 1 || tool.Schema.Required[0] != "user_requirements" {
+				t.Errorf("immediate creation required fields: %v", tool.Schema.Required)
+			}
+		}
+		if name == "supplement_task" {
+			wantFields := []string{"task_id", "user_requirements", "attachment_paths", "attachment_ids", "source_files_unused"}
+			if len(tool.Schema.Properties) != len(wantFields) {
+				t.Errorf("unexpected append tool fields: %v", tool.Schema.Properties)
+			}
+			for _, field := range wantFields {
+				if _, ok := tool.Schema.Properties[field]; !ok {
+					t.Errorf("append tool missing property %s", field)
+				}
+			}
+			if len(tool.Schema.Required) != 1 || tool.Schema.Required[0] != "task_id" {
+				t.Errorf("unexpected append tool required fields: %v", tool.Schema.Required)
+			}
+		}
+		if name == "create_session" || name == "supplement_task" {
+			count := 5
+			if name == "create_session" {
+				count++
+				if _, exists := tool.Schema.Properties["task_id"]; !exists {
+					t.Error("create_session must support adopting a task card")
+				}
+			}
+			if len(tool.Schema.Properties) != count {
+				t.Errorf("%s unexpectedly changed its field set", name)
+			}
+			for _, phrase := range []string{"逐字引用相关用户原话", "不能把引用当成新授权", "未选文件"} {
+				if !strings.Contains(string(tool.Schema.Properties["user_requirements"]), phrase) {
+					t.Errorf("%s instruction missing scoped input guidance %q", name, phrase)
+				}
+			}
+			var flag struct{ Type string }
+			if err := json.Unmarshal(tool.Schema.Properties["source_files_unused"], &flag); err != nil || flag.Type != "boolean" || slices.Contains(tool.Schema.Required, "source_files_unused") {
+				t.Errorf("%s must support an optional boolean source_files_unused", name)
+			}
+		}
+		for _, forbidden := range []string{"workspace_id", "employee_id", "conversation_id", "session_id", "source_chat_session_id", "run_id"} {
+			if _, ok := tool.Schema.Properties[forbidden]; ok {
+				t.Errorf("%s exposes %s", name, forbidden)
+			}
+		}
+	}
+}
+
+func TestDelegationFieldGuidance(t *testing.T) {
+	var tools []struct {
+		Name   string `json:"name"`
+		Schema struct {
+			Properties map[string]struct {
+				Description string `json:"description"`
+			} `json:"properties"`
+		} `json:"inputSchema"`
+	}
+	if err := json.Unmarshal(Tools, &tools); err != nil {
+		t.Fatal(err)
+	}
+	count, typed := 0, 0
+	for _, tool := range tools {
+		fields := tool.Schema.Properties
+		if file, ok := fields["files"]; ok && strings.Contains(file.Description, "input_attachment") {
+			typed++
+			if !strings.Contains(file.Description, "结构化引用") || !strings.Contains(file.Description, "不猜") {
+				t.Errorf("%s: typed source lost the authority boundary", tool.Name)
+			}
+		}
+		if paths, ok := fields["attachment_paths"]; ok {
+			count++
+			bodyField := "instruction"
+			if tool.Name == "task_delegation_create_session" || tool.Name == "task_delegation_supplement_task" {
+				bodyField = "user_requirements"
+			}
+			if tool.Name == "task_card_start_sub_session" {
+				bodyField = "instructions"
+			}
+			if !strings.Contains(paths.Description, "结构化项目文件引用") || !strings.Contains(paths.Description, "把它写进 "+bodyField) ||
+				!strings.Contains(fields["attachment_ids"].Description, "准确原始附件 ID") {
+				t.Errorf("%s: missing attachment source boundary", tool.Name)
+			}
+		}
+	}
+	if count != 2 || typed != 2 {
+		t.Fatalf("attachment selection contracts: legacy=%d typed=%d", count, typed)
+	}
+}

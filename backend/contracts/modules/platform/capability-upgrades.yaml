@@ -1,0 +1,55 @@
+post:
+  operationId: upgradeEmployeeCapability
+  description: Upgrade this employee's manual bindings to the current catalog version in one transaction. Specify a channel capability package ID to upgrade only that package using its existing bot binding. Takes effect for newly admitted work. If the destination has no connection but the existing enabled account has the same authentication method and credential receiver, the server validates the account for the new version and reuses the original credential. It does not change the account source or copy the secret. Changed receivers require explicit connection.
+  security:
+  - sessionCookie: []
+  parameters:
+  - name: workspace_id
+    in: path
+    required: true
+    schema: &uuid {type: string, format: uuid}
+  - name: agent_id
+    in: path
+    required: true
+    schema: *uuid
+  - name: X-CSRF-Protection
+    in: header
+    required: true
+    schema: {type: string, const: '1'}
+  requestBody:
+    required: true
+    content:
+      application/json:
+        schema:
+          type: object
+          additionalProperties: false
+          required: [kind, resource_id, from_version_id, to_version_id]
+          properties:
+            kind: {type: string, enum: [skill, plugin]}
+            resource_id: *uuid
+            from_version_id: *uuid
+            to_version_id: *uuid
+            authorization_id:
+              type: string
+              format: uuid
+              description: Workspace admin only. Select this validated shared authorization for the new version and commit the account change with the upgrade.
+            package_id:
+              type: string
+              format: uuid
+              description: Optional channel capability package ID. Only plugin upgrades are allowed in this mode.
+  responses:
+    '200':
+      description: The selected bindings use the requested version.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [upgraded]
+            properties:
+              upgraded: {type: boolean}
+    default:
+      description: Invalid request, unauthorized manager, unavailable resource, stale version, or missing target account.
+      content:
+        application/json:
+          schema:
+            $ref: ../../openapi.yaml#/components/schemas/Error

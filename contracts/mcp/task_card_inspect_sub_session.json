@@ -1,0 +1,45 @@
+{
+  "description": "查询当前用户可操作的子会话执行事实，无需子会话上报。默认返回最近活动、执行状态、结果摘要和补充回执；用 after_cursor 续读活动，或用 turn_id、include_messages、cursor 查询指定轮次结果。",
+  "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "sub_session_id"
+    ],
+    "properties": {
+      "sub_session_id": {
+        "type": "string",
+        "format": "uuid",
+        "description": "要查询的子会话 UUID（来自 task_card_start_sub_session 或 task_card_get）。"
+      },
+      "after_cursor": {
+        "type": "string",
+        "minLength": 1,
+        "description": "增量续读最近活动流时传入上次返回的活动游标；与消息分页 cursor 不同。"
+      },
+      "turn_id": {
+        "type": "string",
+        "format": "uuid",
+        "description": "可选，指定要查询的轮次 UUID；省略时返回最新轮次。"
+      },
+      "include_messages": {
+        "type": "boolean",
+        "description": "明确需要读取该轮消息正文时设为 true；默认 false 仅返回摘要与活动。"
+      },
+      "cursor": {
+        "type": "string",
+        "minLength": 1,
+        "description": "读取消息正文分页时传入上次返回的 next_cursor；与活动流 after_cursor 不同。"
+      },
+      "limit": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 100,
+        "description": "单页返回的活动或消息条数上限（1–100）。"
+      }
+    }
+  },
+  "source": {
+    "registration": "backend/internal/manager/mcp/taskdelegation/http.go"
+  }
+}

@@ -1,0 +1,171 @@
+{
+  "description": "仅当用户要更改尚待确认的事项时调用。先用 task_card_get 取 pending_confirmation 的编号和版本。填写完整的新问题；沿用原确认人。旧单已回复不能更换，必要时在同一张任务卡重新发起。普通事实补充不要调用，不自行决定确认结论。结果未知先查同一张卡，不用新单 ID 重试旧动作。",
+  "taskBinding": "current_task",
+  "source": {
+    "registration": "agent-engine/extensions/human-tools.mjs",
+    "implementation": "backend/internal/manager/repository/human_replace.go"
+  },
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "task_id": {
+        "type": "string",
+        "description": "与这次确认对应的任务卡 ID，主对话必须填写。"
+      },
+      "type": {
+        "type": "string",
+        "enum": [
+          "approval",
+          "form"
+        ],
+        "description": "确认模式：approval 表示审批（不传 questions，同意／拒绝是确认决定，不得作为一道题）；form 表示收集信息表单（必须提供至少一道 questions，不可替代审批）。"
+      },
+      "background": {
+        "type": "string",
+        "description": "独立的背景说明：交代与这次确认直接相关的用户或触发器原始需求，不用重复标题，不披露无关内容。"
+      },
+      "goal": {
+        "type": "string",
+        "description": "确认人实际需要回答的简短问题（标题）：审批写要决定什么，信息表单写需要补齐什么。"
+      },
+      "known_facts": {
+        "type": "array",
+        "description": "只列已完成或已核实的事实；明确哪些还没查实，不写猜测或新约束。没有事实就传空数组。",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "text"
+          ],
+          "properties": {
+            "text": {
+              "type": "string",
+              "description": "单条已核实事实或明确未查实项。"
+            },
+            "evidence_refs": {
+              "type": "array",
+              "description": "支持该事实的证据引用列表（可选）。",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "questions": {
+        "type": "array",
+        "description": "仅 type=form 时必填，至少一道实际问题；type=approval 时不传。",
+        "minItems": 1,
+        "maxItems": 12,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "text",
+            "required",
+            "answer_type"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "本表单内唯一的题目 ID。"
+            },
+            "text": {
+              "type": "string",
+              "description": "向确认人展示的问题正文。"
+            },
+            "required": {
+              "type": "boolean",
+              "description": "该题是否为必答题。"
+            },
+            "answer_type": {
+              "type": "string",
+              "enum": [
+                "text",
+                "choice",
+                "multi_choice",
+                "boolean",
+                "number"
+              ],
+              "description": "答题类型：choice/multi_choice 须提供 options；文字或数字填空用 text 或 number。"
+            },
+            "constraints": {
+              "type": "array",
+              "description": "可选的格式或范围约束提示。",
+              "items": {
+                "type": "string"
+              }
+            },
+            "options": {
+              "type": "array",
+              "description": "仅 choice 或 multi_choice 时提供的候选项列表。",
+              "minItems": 1,
+              "maxItems": 20,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "label"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "description": "选项唯一标识。"
+                  },
+                  "label": {
+                    "type": "string",
+                    "description": "展示给确认人的选项文字。"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "completion_criteria": {
+        "type": "array",
+        "description": "仅写用户明确提供的标准；任务卡没有约定时可以省略，非任务卡确认沿用原要求。",
+        "items": {
+          "type": "string"
+        }
+      },
+      "proposed_action": {
+        "type": "string",
+        "description": "获批后拟执行的具体动作；信息表单只写收到信息后的用途，不把填写表单视为操作授权。"
+      },
+      "impact_scope": {
+        "type": "string",
+        "description": "写这次确认涉及的对象和影响范围，不扩大到其他任务、渠道或后续动作。"
+      },
+      "if_not_confirmed": {
+        "type": "string",
+        "description": "未获确认或被拒绝时的保守处理方式（例如不执行拟议动作并保持现状回报），不私自推进。"
+      },
+      "request_id": {
+        "type": "string",
+        "format": "uuid",
+        "description": "当前未处理的旧确认单 ID，不是任务卡 ID。"
+      },
+      "request_version": {
+        "type": "string",
+        "pattern": "^[1-9][0-9]*$",
+        "description": "旧单当前版本，不是卡片版本。"
+      }
+    },
+    "required": [
+      "task_id",
+      "type",
+      "background",
+      "goal",
+      "known_facts",
+      "proposed_action",
+      "impact_scope",
+      "if_not_confirmed",
+      "request_id",
+      "request_version"
+    ],
+    "additionalProperties": false
+  }
+}
