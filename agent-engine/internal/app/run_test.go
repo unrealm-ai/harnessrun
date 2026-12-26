@@ -91,24 +91,24 @@ func TestResolveManagedHarnessRunCLIRequiresManagedIdentity(t *testing.T) {
 		t.Fatal("expected identity probe to reject unrelated kiko binary")
 	}
 
-	// A valid managed KIKO CLI binary at backend/bin/harnessrun succeeds and returns its directory.
-	writeTestScript(t, managed, `echo "kiko — KIKO 平台受管业务 CLI"`)
+	// A valid managed HarnessRun CLI binary at backend/bin/harnessrun succeeds and returns its directory.
+	writeTestScript(t, managed, `echo "harnessrun — HarnessRun 平台受管业务 CLI"`)
 	dir, err := resolveManagedHarnessRunCLI(t.Context(), repo, "")
 	if err != nil {
-		t.Fatalf("expected valid managed kiko CLI to succeed, got %v", err)
+		t.Fatalf("expected valid managed harnessrun CLI to succeed, got %v", err)
 	}
 	if dir != filepath.Dir(managed) {
 		t.Fatalf("got dir %q, want %q", dir, filepath.Dir(managed))
 	}
 
-	// Explicit override must be named kiko and pass the probe.
-	badName := filepath.Join(t.TempDir(), "not-kiko")
-	writeTestScript(t, badName, `echo "kiko — KIKO 平台受管业务 CLI"`)
+	// Explicit override must be named harnessrun and pass the probe.
+	badName := filepath.Join(t.TempDir(), "not-harnessrun")
+	writeTestScript(t, badName, `echo "harnessrun — HarnessRun 平台受管业务 CLI"`)
 	if _, err := resolveManagedHarnessRunCLI(t.Context(), repo, badName); err == nil {
-		t.Fatal("expected HARNESSRUN_CLI_BIN with non-kiko basename to fail")
+		t.Fatal("expected HARNESSRUN_CLI_BIN with non-harnessrun basename to fail")
 	}
-	override := filepath.Join(t.TempDir(), "kiko")
-	writeTestScript(t, override, `echo "kiko — KIKO 平台受管业务 CLI"`)
+	override := filepath.Join(t.TempDir(), "harnessrun")
+	writeTestScript(t, override, `echo "harnessrun — HarnessRun 平台受管业务 CLI"`)
 	dir, err = resolveManagedHarnessRunCLI(t.Context(), repo, override)
 	if err != nil || dir != filepath.Dir(override) {
 		t.Fatalf("expected valid HARNESSRUN_CLI_BIN override, got dir=%q err=%v", dir, err)

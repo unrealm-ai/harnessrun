@@ -12,7 +12,7 @@ CONTRACT_PYTHON ?= $(if $(findstring /,$(OPENAPI_VALIDATOR)),$(dir $(OPENAPI_VAL
 
 build:
 	$(GO) build -trimpath -ldflags '-X main.version=$(VERSION)' -o bin/backend ./cmd/backend
-	$(GO) build -trimpath -ldflags '-X main.version=$(VERSION)' -o bin/kiko ./cli/cmd/harnessrun
+	$(GO) build -trimpath -ldflags '-X main.version=$(VERSION)' -o bin/harnessrun ./cli/cmd/harnessrun
 
 fmt:
 	gofmt -w ../contracts ../shared/localcodex cmd internal contracts/taskdelegation cli

@@ -8,7 +8,17 @@ import signal
 import subprocess
 import sys
 import time
-from local import read_env
+
+
+def read_env(path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        values[key.strip()] = val.strip().strip("'\"")
+    return values
 
 ROOT = Path(__file__).resolve().parent.parent
 COMPONENTS = ("event-hub", "backend", "sandbox-runner", "agent-engine")

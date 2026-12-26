@@ -300,10 +300,10 @@ func processWecomCLI(repoRoot string) func() bool {
 	return func() bool { return true }
 }
 
-const managedHarnessRunCLIMarker = "KIKO 平台受管业务 CLI"
+const managedHarnessRunCLIMarker = "HarnessRun 平台受管业务 CLI"
 
-// resolveManagedHarnessRunCLI locates and verifies the managed `kiko` CLI binary for
-// process mode. It never falls back to arbitrary `kiko` executables on PATH.
+// resolveManagedHarnessRunCLI locates and verifies the managed `harnessrun` CLI binary for
+// process mode. It never falls back to arbitrary `harnessrun` executables on PATH.
 func resolveManagedHarnessRunCLI(ctx context.Context, repoRoot, override string) (string, error) {
 	target := strings.TrimSpace(override)
 	if target == "" {
@@ -314,16 +314,16 @@ func resolveManagedHarnessRunCLI(ctx context.Context, repoRoot, override string)
 			return "", fmt.Errorf("invalid HARNESSRUN_CLI_BIN: %w", err)
 		}
 		target = abs
-		if filepath.Base(target) != "kiko" {
+		if filepath.Base(target) != "harnessrun" {
 			return "", fmt.Errorf("HARNESSRUN_CLI_BIN must point to an executable named harnessrun: %s", target)
 		}
 	}
 	info, err := os.Stat(target)
 	if err != nil {
-		return "", fmt.Errorf("managed kiko CLI unavailable at %s (run `make -C backend build`): %w", target, err)
+		return "", fmt.Errorf("managed harnessrun CLI unavailable at %s (run `make -C backend build`): %w", target, err)
 	}
 	if !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
-		return "", fmt.Errorf("managed kiko CLI is not executable: %s", target)
+		return "", fmt.Errorf("managed harnessrun CLI is not executable: %s", target)
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -331,10 +331,10 @@ func resolveManagedHarnessRunCLI(ctx context.Context, repoRoot, override string)
 	cmd.Env = []string{}
 	out, err := cmd.Output()
 	if err != nil {
-		return "", fmt.Errorf("managed kiko CLI probe failed at %s: %w", target, err)
+		return "", fmt.Errorf("managed harnessrun CLI probe failed at %s: %w", target, err)
 	}
 	if !strings.Contains(string(out), managedHarnessRunCLIMarker) {
-		return "", fmt.Errorf("executable at %s is not the managed KIKO CLI", target)
+		return "", fmt.Errorf("executable at %s is not the managed HarnessRun CLI", target)
 	}
 	return filepath.Dir(target), nil
 }
