@@ -3,7 +3,7 @@
 </h1>
 
 <p align="center">
-  Enterprise-grade open-source Agent runtime and sandbox infrastructure — from local dev to infinite multi-node clusters. Native Rootless Podman isolation, dual local/container execution modes, task scheduling, failover takeover, and session recovery. Fork directly and focus on business innovation.
+  An open-source, enterprise-grade Agent runtime foundation — <b>fork this repo and customize only the frontend to ship your own self-hosted enterprise Agent platform or vertical Agent app</b>. Native Rootless Podman isolation, pluggable harnesses, horizontal scaling, failover recovery, and a complete multi-tenant backend out of the box.
 </p>
 
 <p align="center">
@@ -23,6 +23,7 @@
 </p>
 
 <p align="center">
+  <a href="#fork-to-ship">Fork to Ship</a> ·
   <a href="#quick-start">Quick Start</a> ·
   <a href="#architecture">Architecture</a> ·
   <a href="docs/forking-guide.md">Fork &amp; Customize</a> ·
@@ -45,7 +46,18 @@
 | **Built-in Failover &amp; Session Recovery** | Automatic 15s heartbeat loss detection, container crash recovery, cross-node takeover, cursor-resumable SSE streams, and native harness history continuity | [Runtime &amp; Isolation](docs/architecture/runtime-and-isolation.md) · [Lifecycle](docs/architecture/conversation-lifecycle.md) |
 | **Multiple Built-in Harnesses** | Native RPC integration for Pi, Codex, and Claude Code harnesses — keeping model keys, DB credentials, and control APIs strictly outside the sandbox | [Built-in Harnesses](agent-engine/docs/builtin-claude-code.md) · [Session Runtime](agent-engine/docs/session-runtime.md) |
 | **Full Enterprise Capabilities Out of the Box** | Includes Feishu (Lark), DingTalk, WeCom channels, Model Proxy &amp; Credits, Image/Video generation, Xiaohongshu runtime, Agent templates, Skills, MCP, and Human-in-the-Loop approvals | [Collaboration Guide](docs/guides/channels-and-collaboration.md) · [Capabilities Guide](docs/guides/employees-and-capabilities.md) |
-| **Fork-Ready Under Apache-2.0** | Clean separation between runtime infrastructure and upper business/frontend layers — fork, rebrand, customize the Vue 3 workbench or bring your own UI, and ship commercially | [Forking Guide](docs/forking-guide.md) · [LICENSE](LICENSE) |
+| **Fork-Ready Under Apache-2.0** | Clean separation between runtime infrastructure and frontend UI — fork, rebrand or replace the frontend, and ship your own private enterprise Agent platform or vertical Agent app with zero commercial restrictions | [Forking Guide](docs/forking-guide.md) · [LICENSE](LICENSE) |
+
+
+## Fork to Ship
+
+HarnessRun handles the hard Agent infrastructure and enterprise backend for you. **Fork this repository and customize only the frontend** to deliver either a self-hosted enterprise Agent platform or a dedicated vertical Agent application:
+
+| Layer | What You Reuse vs. Customize | Where to Start |
+| --- | --- | --- |
+| **Reuse Out of the Box (Backend &amp; Runtime)** | Rootless Podman / Process dual-mode sandbox, pluggable harnesses (Pi / Codex / Claude Code), stateless horizontal scaling, failover &amp; session recovery, multi-tenant workspaces, approvals, model proxy, and Feishu / DingTalk / WeCom channels | [`agent-engine/`](agent-engine/README.md) · [`backend/`](backend/README.md) · [`event-hub/`](event-hub/README.md) |
+| **Path A: Enterprise Self-Hosted Agent Platform** | Fork and swap brand assets, copy, and navigation in the bundled Vue 3 workbench — deploy privately on a single server or multi-node intranet cluster for your organization or enterprise clients | [`web/public/brand/`](web/public/brand/) · [`web/src/direction2/`](web/src/direction2/) |
+| **Path B: Vertical Agent App / Commercial SaaS** | Keep the entire backend and sandbox engine untouched; connect your own React / Next.js / Vue / mobile frontend via standard REST + SSE APIs and mount static assets with `HARNESSRUN_WEB_DIR` | [OpenAPI Contract](backend/contracts/openapi.yaml) · [Forking Guide](docs/forking-guide.md) |
 
 
 ## Quick Start

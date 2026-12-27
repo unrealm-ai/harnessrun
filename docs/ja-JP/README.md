@@ -3,7 +3,7 @@
 </h1>
 
 <p align="center">
-  ローカル開発から大規模クラスタまで対応する、エンタープライズ向けオープンソース Agent ランタイム＆サンドボックス基盤。Rootless Podman 隔離と軽量ローカルプロセスのデュアルモード、タスクスケジューリング、フェイルオーバー引き継ぎ、セッション復旧を標準搭載。そのまま Fork してビジネス革新に集中できます。
+  開発者向けのエンタープライズオープンソース Agent ランタイム基盤 — <b>このリポジトリを Fork し、フロントエンドを変更するだけで、独自のエンタープライズ向けオンプレミス Agent プラットフォームや専用 Agent アプリとしてすぐに出荷できます</b>。Rootless Podman 隔離、差し替え可能な Harness、水平スケール、フェイルオーバー、マルチテナントバックエンドを標準搭載。
 </p>
 
 <p align="center">
@@ -23,6 +23,7 @@
 </p>
 
 <p align="center">
+  <a href="#fork-してすぐ製品化">Fork してすぐ製品化</a> ·
   <a href="#クイックスタート">クイックスタート</a> ·
   <a href="#アーキテクチャ">アーキテクチャ</a> ·
   <a href="../forking-guide.md">Fork ガイド</a> ·
@@ -45,7 +46,18 @@
 | **フェイルオーバーとセッション復旧** | 15 秒のハートビート途絶検知・コンテナ異常復旧・他ノード引き継ぎ・カーソル再開可能な SSE・ネイティブ Harness 履歴の継続復旧 | [ランタイムと隔離](../architecture/runtime-and-isolation.md) · [ライフサイクル](../architecture/conversation-lifecycle.md) |
 | **複数の組み込み Harness** | Pi、Codex、Claude Code をネイティブ RPC 統合。モデルキーや DB 認証情報は Engine 側に厳格隔離し、サンドボックス内へ渡しません | [組み込み Harness](../../agent-engine/docs/builtin-claude-code.md) · [Session ランタイム](../../agent-engine/docs/session-runtime.md) |
 | **すぐに使えるエンタープライズ機能群** | Feishu（Lark）・DingTalk・WeCom 連携、Model Proxy とクレジット課金、画像/動画生成、Xiaohongshu ランタイム、Agent テンプレート、Skills・MCP、承認ワークフローを標準装備 | [連携ガイド](../guides/channels-and-collaboration.md) · [機能設定ガイド](../guides/employees-and-capabilities.md) |
-| **Apache-2.0 でそのまま Fork 可能** | 商用制限なしの標準 Apache-2.0。そのまま Fork して上位業務ロジックや Vue 3 フロントエンドを自社サービス向けにカスタマイズ可能 | [Fork ガイド](../forking-guide.md) · [LICENSE](../../LICENSE) |
+| **Apache-2.0 で Fork して即出荷** | ランタイム基盤とフロントエンドを疎結合に分離。商用制限なしの Apache-2.0 のまま Fork し、フロントエンドを変えるだけで自社プライベート Agent 基盤や専用 Agent アプリを構築可能 | [Fork ガイド](../forking-guide.md) · [LICENSE](../../LICENSE) |
+
+
+## Fork してすぐ製品化
+
+HarnessRun は構築が難しいサンドボックス基盤とエンタープライズバックエンドをすべて内蔵しています。**リポジトリを Fork してフロントエンドをカスタマイズするだけ**で、エンタープライズ向けプライベート Agent プラットフォームや特化型 Agent アプリを短期間で提供できます：
+
+| レイヤー | そのまま再利用 vs. カスタマイズ対象 | 入口 |
+| --- | --- | --- |
+| **そのまま再利用（基盤＆バックエンド）** | Rootless Podman / Process サンドボックス、マルチ Harness（Pi / Codex / Claude Code）、水平スケール制御面、フェイルオーバー・セッション復旧、マルチテナント権限・承認、モデルプロキシ、Feishu / DingTalk / WeCom 連携 | [`agent-engine/`](../../agent-engine/README.md) · [`backend/`](../../backend/README.md) · [`event-hub/`](../../event-hub/README.md) |
+| **ルート A：エンタープライズ向けプライベート Agent 基盤** | Fork 後に同梱の Vue 3 コンソールのブランド・文言・画面構成のみを差し替え、単一サーバーまたは社内閉域クラスタへそのままデプロイ | [`web/public/brand/`](../../web/public/brand/) · [`web/src/direction2/`](../../web/src/direction2/) |
+| **ルート B：特化型 Agent アプリ / 商用 SaaS** | バックエンドとサンドボックスはそのまま維持し、標準 REST + SSE API 経由で独自の React / Next.js / Vue / モバイル UI を接続して `HARNESSRUN_WEB_DIR` で配信 | [OpenAPI 仕様](../../backend/contracts/openapi.yaml) · [Fork ガイド](../forking-guide.md) |
 
 
 ## クイックスタート

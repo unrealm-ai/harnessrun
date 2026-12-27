@@ -458,6 +458,7 @@ const templateRuntimeSpec = (item: HomeTemplate) => {
           </div>
           <div class="wordmark" aria-hidden="true"><img src="/brand/mark.svg" alt="" /><span>HarnessRun</span></div>
           <h1>{{ headline }}</h1>
+          <p class="hero-subtitle">{{ t('home.hero.subtitle') }}</p>
 
           <div class="composer">
             <div class="composer-input-row">
@@ -514,6 +515,63 @@ const templateRuntimeSpec = (item: HomeTemplate) => {
           <HomeArchitectureMatrix :theme="theme" />
         </section>
 
+        <!-- ================= fork & self-host developer foundation ================= -->
+        <section id="home-selfhost" class="section" :aria-label="t('home.selfhost.title')">
+          <div class="fork-panel">
+            <div class="fork-head">
+              <div class="fork-eyebrow">
+                <span class="eyebrow-dot" aria-hidden="true" />
+                <span>{{ t('home.selfhost.eyebrow') }}</span>
+              </div>
+              <h2>{{ t('home.selfhost.title') }}</h2>
+              <p class="fork-desc">{{ t('home.selfhost.desc') }}</p>
+            </div>
+
+            <div class="fork-grid">
+              <article class="fork-card">
+                <span class="fork-tag">{{ t('home.selfhost.path1Tag') }}</span>
+                <h3>{{ t('home.selfhost.path1Title') }}</h3>
+                <p>{{ t('home.selfhost.path1Desc') }}</p>
+                <div class="fork-chips">
+                  <code>web/public/brand/</code>
+                  <code>web/src/direction2/</code>
+                </div>
+              </article>
+
+              <article class="fork-card">
+                <span class="fork-tag">{{ t('home.selfhost.path2Tag') }}</span>
+                <h3>{{ t('home.selfhost.path2Title') }}</h3>
+                <p>{{ t('home.selfhost.path2Desc') }}</p>
+                <div class="fork-chips">
+                  <code>REST + SSE</code>
+                  <code>HARNESSRUN_WEB_DIR</code>
+                </div>
+              </article>
+            </div>
+
+            <div class="fork-included">
+              <span class="fork-included-label">{{ t('home.selfhost.includedLabel') }}</span>
+              <div class="fork-included-list">
+                <span>{{ t('home.selfhost.incSandbox') }}</span>
+                <span>{{ t('home.selfhost.incHarness') }}</span>
+                <span>{{ t('home.selfhost.incScale') }}</span>
+                <span>{{ t('home.selfhost.incFailover') }}</span>
+                <span>{{ t('home.selfhost.incAuth') }}</span>
+                <span>{{ t('home.selfhost.incChannels') }}</span>
+              </div>
+            </div>
+
+            <div class="fork-dock">
+              <code class="promo-term"><span>$</span> git clone https://github.com/unrealm-ai/harnessrun.git<br /><span>$</span> cd harnessrun &amp;&amp; ./start.sh</code>
+              <div class="fork-dock-actions">
+                <button type="button" class="btn-mint square" @click="copyCommand">{{ t('home.selfhost.copy') }}</button>
+                <a class="btn-ghost fork-link" href="https://github.com/unrealm-ai/harnessrun/blob/main/docs/forking-guide.md" target="_blank" rel="noopener noreferrer">{{ t('home.selfhost.forkGuide') }}</a>
+                <a class="btn-ghost fork-link" href="https://github.com/unrealm-ai/harnessrun" target="_blank" rel="noopener noreferrer">{{ t('home.selfhost.github') }}</a>
+              </div>
+            </div>
+          </div>
+        </section>
+
         <!-- ================= theater ================= -->
         <div id="home-theater" class="section">
           <HomeMissionTheater ref="theater" :guest="guest" :collapsible="!guest" @run-real="runReal" />
@@ -566,18 +624,6 @@ const templateRuntimeSpec = (item: HomeTemplate) => {
               </article>
             </div>
             <button type="button" class="rail-arrow right" :aria-label="t('home.hot.next')" @click="scrollRail('home-hot-rail', 1)">›</button>
-          </div>
-        </section>
-
-        <!-- ================= self-host banner ================= -->
-        <section id="home-selfhost" class="section">
-          <div class="promo">
-            <code class="promo-term"><span>$</span> git clone …/harnessrun.git<br /><span>$</span> cd harnessrun &amp;&amp; ./start.sh</code>
-            <div class="promo-text">
-              <strong>{{ t('home.selfhost.title') }} · <em>{{ t('home.selfhost.highlight') }}</em></strong>
-              <span>{{ t('home.selfhost.desc') }}</span>
-            </div>
-            <button type="button" class="btn-mint square" @click="copyCommand">{{ t('home.selfhost.copy') }}</button>
           </div>
         </section>
 
@@ -864,6 +910,14 @@ const templateRuntimeSpec = (item: HomeTemplate) => {
 .wordmark { display: flex; align-items: center; justify-content: center; gap: 16px; font-size: clamp(44px, 6.4vw, 84px); font-weight: 800; letter-spacing: 0.05em; line-height: 1; }
 .wordmark img { width: clamp(46px, 6vw, 78px); height: auto; }
 .hero h1 { margin: 16px 0 0; font-size: clamp(20px, 2.2vw, 26px); font-weight: 700; letter-spacing: -0.01em; text-wrap: balance; }
+.hero-subtitle {
+  margin: 10px auto 0;
+  max-width: 58ch;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--home-muted);
+  text-wrap: balance;
+}
 .composer { margin-top: 24px; padding: 14px 16px; border-radius: 24px; text-align: left; background: var(--home-glass-bg); border: 1px solid var(--home-glass-line); backdrop-filter: blur(22px) saturate(140%); -webkit-backdrop-filter: blur(22px) saturate(140%); box-shadow: 0 30px 80px -30px var(--home-shadow); transition: border-color 180ms var(--home-ease), box-shadow 180ms var(--home-ease); }
 .composer:focus-within { border-color: var(--home-mint-line); box-shadow: 0 0 0 4px var(--home-mint-soft), 0 30px 80px -30px var(--home-shadow); }
 .composer textarea { width: 100%; resize: none; border: 0; background: transparent; color: var(--home-text); font: inherit; font-size: 16px; line-height: 1.55; outline: none !important; padding: 4px 6px; }
@@ -883,7 +937,7 @@ const templateRuntimeSpec = (item: HomeTemplate) => {
 .match-foot { margin-top: 14px; display: flex; justify-content: flex-end; }
 
 /* sections */
-.section { padding-bottom: 56px; }
+.section { padding-bottom: 56px; scroll-margin-top: 84px; }
 .section-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 20px; }
 .section-head h2 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.01em; }
 .section-head .count { margin-left: 6px; color: var(--home-accent-text); font-size: 15px; font-weight: 600; }
@@ -954,14 +1008,163 @@ const templateRuntimeSpec = (item: HomeTemplate) => {
 .work-image img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform 500ms var(--home-ease); }
 .work:hover .work-image img { transform: scale(1.05); }
 
-/* promo */
-.promo { display: flex; align-items: center; gap: 28px; padding: 22px 24px; border-radius: 20px; background: var(--home-promo); }
-.promo-term { flex: none; padding: 12px 16px; border-radius: 12px; background: var(--home-term-bg); border: 1px solid rgba(255, 255, 255, 0.1); font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-size: 13px; line-height: 1.7; color: #cfe3da; }
+/* fork & self-host panel */
+.fork-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  padding: 32px;
+  border-radius: 24px;
+  background: radial-gradient(85% 130% at 0% 0%, var(--home-glow) 0%, var(--home-surface) 58%);
+  border: 1px solid var(--home-line);
+}
+.fork-head {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+.fork-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: var(--home-mint-soft);
+  border: 1px solid var(--home-mint-line);
+  font-family: var(--home-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--home-accent-text);
+}
+.fork-head h2 {
+  margin: 0;
+  font-size: clamp(21px, 2.3vw, 28px);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.28;
+  text-wrap: balance;
+}
+.fork-desc {
+  margin: 0;
+  font-size: 14.5px;
+  line-height: 1.65;
+  color: var(--home-muted);
+}
+.fork-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.fork-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 20px 22px;
+  border-radius: 18px;
+  background: var(--home-surface-2);
+  border: 1px solid var(--home-line);
+  transition: border-color 180ms var(--home-ease), box-shadow 180ms var(--home-ease);
+}
+.fork-card:hover {
+  border-color: var(--home-mint-line);
+  box-shadow: var(--home-card-hover-shadow);
+}
+.fork-tag {
+  font-family: var(--home-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--home-accent-text);
+}
+.fork-card h3 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.fork-card p {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--home-muted);
+  flex: 1;
+}
+.fork-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+.fork-chips code {
+  padding: 3px 9px;
+  border-radius: 8px;
+  background: var(--home-inset);
+  border: 1px solid var(--home-line);
+  font-family: var(--home-mono);
+  font-size: 11.5px;
+  color: var(--home-text-2);
+}
+.fork-included {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--home-inset);
+  border: 1px solid var(--home-line);
+}
+.fork-included-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--home-text-2);
+  white-space: nowrap;
+}
+.fork-included-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.fork-included-list span {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--home-surface-2);
+  border: 1px solid var(--home-line);
+  font-size: 12px;
+  color: var(--home-text-1);
+}
+.fork-dock {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 16px 18px;
+  border-radius: 16px;
+  background: var(--home-promo);
+  border: 1px solid var(--home-line);
+}
+.fork-dock-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+.fork-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 38px;
+  padding: 0 15px;
+  border-radius: 10px;
+  font-size: 13.5px;
+  font-weight: 600;
+  text-decoration: none;
+}
+.promo-term { flex: 1; min-width: 0; padding: 12px 16px; border-radius: 12px; background: var(--home-term-bg); border: 1px solid rgba(255, 255, 255, 0.1); font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-size: 13px; line-height: 1.7; color: #cfe3da; overflow-x: auto; }
 .promo-term span { color: var(--home-mint); }
-.promo-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
-.promo-text strong { font-size: 21px; font-weight: 700; }
-.promo-text em { font-style: normal; color: var(--home-accent-text); }
-.promo-text span { font-size: 14px; color: var(--home-text-2); }
 
 /* trust & custom */
 .trust { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 32px; align-items: center; padding: 40px; border-radius: 24px; background: var(--home-surface); border: 1px solid var(--home-line); }
@@ -1001,7 +1204,10 @@ const templateRuntimeSpec = (item: HomeTemplate) => {
   }
   .composer-hint { display: none; }
   .composer-foot { justify-content: flex-end; }
-  .promo, .custom { flex-direction: column; align-items: flex-start; }
+  .fork-panel { padding: 22px 18px; }
+  .fork-grid { grid-template-columns: 1fr; }
+  .fork-dock, .custom { flex-direction: column; align-items: stretch; }
+  .fork-dock-actions { justify-content: flex-start; }
   /* The header CTA already invites sign-up; a floating card would cover the first screen on phones. */
   .perk { display: none; }
   .trust, .custom { padding: 24px; }

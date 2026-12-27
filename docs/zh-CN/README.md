@@ -3,7 +3,7 @@
 </h1>
 
 <p align="center">
-  从本地开发到大规模集群，一套面向企业级场景设计的开源 Agent 基础架构。原生集成 Rootless Podman 沙箱隔离与轻量级本地进程双模式，单机可跑、多节点无限横向扩展，内置任务调度、故障接管与会话恢复能力。直接 Fork，专注业务创新，无需从零搭建 Agent 运行基础设施。
+  面向开发者的企业级开源 Agent 运行底座——<b>直接 Fork，只改前端，即可交付你自己的企业级私有化部署 Agent 平台或垂直 Agent 应用</b>。原生集成 Rootless Podman 沙箱隔离、多 Harness 编排、多节点横向扩容、故障接管、会话恢复与完整多租户/IM 后端，单机即跑，无需从零造轮子。
 </p>
 
 <p align="center">
@@ -23,6 +23,7 @@
 </p>
 
 <p align="center">
+  <a href="#fork-即用">Fork 即用</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#系统架构">系统架构</a> ·
   <a href="../forking-guide.md">Fork 与二次开发</a> ·
@@ -45,7 +46,18 @@
 | **内置任务调度、故障接管与会话恢复** | 心跳失联 15 秒自动释放代次并跨节点接管重建沙箱，原生 Harness 历史连续恢复，可靠事件游标支持 SSE 断线续读 | [运行时与隔离](../architecture/runtime-and-isolation.md) · [会话生命周期](../architecture/conversation-lifecycle.md) |
 | **原生多 Harness 托管与凭据隔离** | 原生 RPC 集成 Pi、Codex、Claude Code 等引擎；模型密钥、数据库凭据与控制面留在 Engine 侧，绝不暴露进沙箱容器 | [内置引擎](../../agent-engine/docs/builtin-claude-code.md) · [Session 运行时](../../agent-engine/docs/session-runtime.md) |
 | **开箱即用的完整企业级业务能力** | 内置飞书/钉钉/企微长连接渠道、官方模型代理与积分计费（`modelproxy`）、文生图/视频、小红书运行时、Agent 模板、Skill/MCP 与人工确认流 | [协同指南](../guides/channels-and-collaboration.md) · [能力配置](../guides/employees-and-capabilities.md) |
-| **Apache-2.0 协议，Fork 即可交付产品** | 无商业附加限制，可直接 Fork 修改品牌、上层业务逻辑与 Vue 3 前端（或替换为自建前端），快速包装成你自己的商业或私有 Agent 服务 | [Fork 与二次开发指南](../forking-guide.md) · [LICENSE](../../LICENSE) |
+| **Apache-2.0 协议，Fork 改前端即交付** | 底层运行基座与上层界面完全解耦；无商业限制，可直接 Fork 替换品牌与前端（或对接自建前端），快速交付企业级私有化 Agent 平台或垂直 Agent 应用 | [Fork 与二次开发指南](../forking-guide.md) · [LICENSE](../../LICENSE) |
+
+
+## Fork 即用
+
+HarnessRun 已将最难的 Agent 沙箱运行基座与企业级后端能力全部内置。**开发者直接 Fork 本仓库，只需改动前端**，即可快速交付企业级私有化部署 Agent 平台，或包装成自己的垂直领域 Agent 应用：
+
+| 分层 | 直接复用 vs. 只需改动 | 入口位置 |
+| --- | --- | --- |
+| **直接复用（运行基座与企业后端）** | Rootless Podman / Process 双模式沙箱、多 Harness（Pi / Codex / Claude Code）、无状态横向扩容、故障接管与会话恢复、多租户工作区、人工审批、模型代理与飞书/钉钉/企微渠道 | [`agent-engine/`](../../agent-engine/README.md) · [`backend/`](../../backend/README.md) · [`event-hub/`](../../event-hub/README.md) |
+| **路径 A：企业级私有化 Agent 平台** | Fork 后仅替换内置 Vue 3 工作台的品牌图标、文案与页面布局，单机或内网集群一键部署，直接服务企业内部团队或政企私有化客户 | [`web/public/brand/`](../../web/public/brand/) · [`web/src/direction2/`](../../web/src/direction2/) |
+| **路径 B：垂直 Agent 应用 / 商业 SaaS** | 完整保留后端与沙箱引擎，通过解耦的标准 REST + SSE 接口接入你自己的 React / Next.js / Vue / 小程序前端，通过 `HARNESSRUN_WEB_DIR` 一键挂载 | [OpenAPI 契约](../../backend/contracts/openapi.yaml) · [Fork 与二次开发指南](../forking-guide.md) |
 
 
 ## 快速开始
