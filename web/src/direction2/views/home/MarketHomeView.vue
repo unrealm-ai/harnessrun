@@ -261,6 +261,13 @@ function onOrbitPreview(employee: HeroOrbitEmployee) {
   }
 }
 function onOrbitHire(employee: HeroOrbitEmployee) {
+  if (!props.guest) {
+    const existing = agents.value.find(agent => agent.enabled && agent.name === employee.fullName);
+    if (existing) {
+      go('chat', undefined, existing.id);
+      return;
+    }
+  }
   if (employee.template) { hire(employee.template); return; }
   if (employee.hirePrompt) { toAssistant(employee.hirePrompt, employee.fullName); return; }
   emit('openPlaza');

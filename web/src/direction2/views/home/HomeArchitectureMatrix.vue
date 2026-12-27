@@ -91,9 +91,9 @@ const nodes = ref<EngineNode[]>([
 ]);
 
 const logs = ref<string[]>([
-  '[cluster] 3 peer agent-engine instances online · 6 isolated 1:1 (Harness / Code Sandbox) pairs active',
-  '[dispatch] heterogeneous fleet active: Pi, Codex, Claude Code, Custom paired 1:1 with dedicated Code Sandboxes',
-  '[isolation] every Code Sandbox is fenced from host API keys, DB credentials, and sibling sandboxes',
+  '[cluster] 3 peer agent-engine instances online · 6 isolated Harness / Code Sandbox runtimes active',
+  '[security] enterprise zero-trust boundary active: model keys & DB credentials stay on trusted Harness side',
+  '[runtime] heterogeneous fleet ready: Pi, Codex, Claude Code, Custom × Rootless Podman, Process, microVM',
 ]);
 
 let animTimer: ReturnType<typeof setTimeout> | undefined;
@@ -154,7 +154,7 @@ function selectFleetHarness(mode: 'mixed' | HarnessId) {
   pushLog(
     mode === 'mixed'
       ? '[swap:harness] restored mixed fleet (Pi, Codex, Claude Code, Custom running side-by-side)'
-      : `[swap:harness] switched active pairs to ${getHarness(mode).name} (${getHarness(mode).proto}) · 1:1 Code Sandboxes preserved`,
+      : `[swap:harness] switched active runtimes to ${getHarness(mode).name} (${getHarness(mode).proto}) · isolated Code Sandboxes preserved`,
   );
   scheduleClearAnim();
 }
@@ -204,7 +204,7 @@ function dispatchPair() {
   healthy.sort((a, b) => a.pairs.length - b.pairs.length);
   const target = healthy[0]!;
   if (target.pairs.length >= 4) {
-    pushLog('[dispatch] all nodes at demo cap (4 pairs/node) · click "+ Scale Engine" to add a peer instance');
+    pushLog('[dispatch] all nodes at demo cap (4 instances/node) · click "+ Scale Engine" to add a peer node');
     return;
   }
   const id = `sbx-${String(pairSeq).padStart(2, '0')}`;
@@ -213,7 +213,7 @@ function dispatchPair() {
   const task = WORKLOADS[pairSeq % WORKLOADS.length]!;
   pairSeq += 1;
   target.pairs.push({ id, harness: hId, sandbox: sId, task, flash: false, anim: true });
-  pushLog(`[dispatch] spawned 1:1 pair (${getHarness(hId).name} / ${id}:${getSandbox(sId).short}) on agent-engine #${target.id}`);
+  pushLog(`[dispatch] spawned isolated runtime (${getHarness(hId).name} / ${id}:${getSandbox(sId).short}) on agent-engine #${target.id}`);
   scheduleClearAnim();
 }
 
@@ -239,7 +239,7 @@ function scaleEngine() {
       { id: idB, harness: hB, sandbox: sB, task: WORKLOADS[(pairSeq + 2) % WORKLOADS.length]!, flash: false, anim: true },
     ],
   });
-  pushLog(`[scale:out] agent-engine #${nextNum} registered · dispatched 2 isolated 1:1 pairs (${idA}, ${idB})`);
+  pushLog(`[scale:out] agent-engine #${nextNum} registered · dispatched 2 isolated runtimes (${idA}, ${idB})`);
   scheduleClearAnim();
 }
 
@@ -259,7 +259,7 @@ function simulateFailover() {
     peers[idx % peers.length]!.pairs.push(pair);
   });
   generation.value += 1;
-  pushLog(`[failover] agent-engine #${victim.id} fenced (gen g-${generation.value}) · ${moved.length} isolated 1:1 pairs resumed on healthy peers`);
+  pushLog(`[failover] agent-engine #${victim.id} fenced (gen g-${generation.value}) · ${moved.length} isolated runtimes resumed on healthy peers`);
   scheduleClearAnim();
 }
 

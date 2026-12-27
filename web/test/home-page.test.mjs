@@ -269,14 +269,14 @@ test('signed-out visitors on / see the shared homepage, keep their choice throug
     await wait();
     assert.match(m.host.textContent, /直接对话，即时调度隔离沙箱里的 Agent/);
     assert.match(m.host.textContent, /精选 Agent 蓝图/);
-    assert.match(m.host.textContent, /多实例横向扩展/);
+    assert.match(m.host.textContent, /多实例横向扩展 · Harness 与 Sandbox 企业级安全隔离/);
     assert.match(m.host.textContent, /Codex/);
     assert.match(m.host.textContent, /Claude Code/);
     assert.equal(m.host.querySelectorAll('[data-testid="arch-engine-node"]').length, 3, 'renders 3 peer agent-engine nodes');
-    assert.equal(m.host.querySelectorAll('[data-testid="arch-runtime-pair"]').length, 6, 'renders 6 isolated 1:1 Harness-Sandbox pairs');
-    button(m.host, '+ 派发 1:1 运行对').click();
+    assert.equal(m.host.querySelectorAll('[data-testid="arch-runtime-pair"]').length, 6, 'renders 6 isolated Harness-Sandbox runtimes');
+    button(m.host, '+ 派发隔离实例').click();
     await wait();
-    assert.equal(m.host.querySelectorAll('[data-testid="arch-runtime-pair"]').length, 7, 'dispatching adds a new 1:1 pair');
+    assert.equal(m.host.querySelectorAll('[data-testid="arch-runtime-pair"]').length, 7, 'dispatching adds a new isolated instance');
     button(m.host, '手稿架构图').click();
     await wait();
     assert.ok(m.host.querySelector('.sketch-frame img[src="/home-media/architecture-sketch-dark.jpg"]'), 'sketch tab shows dark architecture sketch');
@@ -290,7 +290,7 @@ test('signed-out visitors on / see the shared homepage, keep their choice throug
     const orbitCards = [...m.host.querySelectorAll('.orbit-card')];
     assert.equal(orbitCards.length, 12, 'orbital ring shows 12 distinct Agent cards');
     assert.equal(m.host.querySelectorAll('.mq-tile').length, 0, 'horizontal scrolling marquee is replaced');
-    assert.ok(orbitCards.every(card => button(card, '部署')), 'every blueprint card exposes a 部署 button below it');
+    assert.ok(orbitCards.every(card => button(card, '使用')), 'every blueprint card exposes a 使用 button below it');
     assert.equal(m.host.querySelector('a[href="/about/"]')?.textContent.trim(), '关于 HarnessRun');
     assert.ok(requested.some(url => url.includes('/public/official-agent-templates')), 'guests load live public official templates');
     assert.ok(!requested.some(url => !url.includes('/public/') && url.includes('agent-templates')), 'guests must not call authenticated template APIs');
@@ -347,13 +347,13 @@ test('signed-out visitors on / see the shared homepage, keep their choice throug
 
     // Dismissing a work-triggered modal clears the queued intent so it does not leak into a later login.
     const orbitCard = orbitCards.find(el => el.textContent.includes('经营数据分析师'));
-    const hireButton = button(orbitCard, '部署');
-    assert.ok(hireButton, 'orbital blueprint card exposes a 部署 button');
+    const hireButton = button(orbitCard, '使用');
+    assert.ok(hireButton, 'orbital blueprint card exposes a 使用 button');
     hireButton.click();
     await wait();
-    assert.equal(window.location.pathname, '/', 'clicking 部署 stays on /');
+    assert.equal(window.location.pathname, '/', 'clicking 使用 stays on /');
     const hireModal = document.querySelector('[data-testid="home-auth-modal"]');
-    assert.ok(hireModal, 'clicking 部署 opens floating auth modal');
+    assert.ok(hireModal, 'clicking 使用 opens floating auth modal');
     assert.match(hireModal.querySelector('[data-testid="home-auth-context-hint"]')?.textContent || '', /经营数据分析师/);
     hireModal.querySelector('[data-testid="home-auth-modal-close"]').click();
     await wait();
@@ -549,9 +549,9 @@ test('homepage copy switches to English without reloading', async () => {
     setLocale('en-US', { persist: false });
     await wait();
     assert.match(m.host.textContent, /Chat directly to dispatch sandboxed Agents right away/);
-    assert.match(m.host.textContent, /Multi-Instance Scale-Out/);
+    assert.match(m.host.textContent, /Enterprise Harness & Sandbox Isolation/);
     assert.match(m.host.textContent, /Business Data Analyst/);
-    assert.ok([...m.host.querySelectorAll('.orbit-card')].every(card => button(card, 'Deploy')), 'orbital deploy buttons switch to English');
+    assert.ok([...m.host.querySelectorAll('.orbit-card')].every(card => button(card, 'Use')), 'orbital use buttons switch to English');
     assert.ok(m.host.querySelector('a[href="/en/"]'), 'English about link points to /en/');
     assert.equal(/直接对话，即时调度/.test(m.host.textContent), false);
 
@@ -1102,8 +1102,8 @@ test('guest plaza paginates 25+ live official templates and restores cloud-only 
     assert.equal(page2Cards.length, 2, 'page 2 renders the remaining 2 employees');
     assert.match(page2Cards[0].textContent, /云端官方员工 25/);
 
-    // Click deploy on page-2 cloud-only template (no builtin_key) -> opens floating auth modal and saves templateId intent.
-    button(page2Cards[0], '登录后部署').click();
+    // Click use on page-2 cloud-only template (no builtin_key) -> opens floating auth modal and saves templateId intent.
+    button(page2Cards[0], '登录后使用').click();
     await wait();
     const modal = document.querySelector('[data-testid="home-auth-modal"]');
     assert.ok(modal, 'clicking hire on cloud-only template opens floating auth modal');
