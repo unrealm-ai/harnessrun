@@ -1250,7 +1250,7 @@ function openApproval(id: string) {
               <button type="button" class="mobile-close-btn" :aria-label="t('shell.nav.closeMenu')" @click="isMobileSidebarOpen = false">✕</button>
             </div>
 
-            <!-- 上部：置顶 KIKO 助手座舱 + 主导航项目 -->
+            <!-- 上部：置顶 HarnessRun 助手座舱 + 主导航项目 -->
             <div class="rail-nav-scroll">
               <template v-if="realPlatform && assistantEntry?.agent_id">
                 <div class="rail-kiko-wrap">
@@ -2987,7 +2987,7 @@ function openApproval(id: string) {
   gap: 12px;
   margin: 0 -28px 18px;
   padding: 10px 28px;
-  background: rgba(255, 255, 255, 0.92);
+  background: color-mix(in srgb, var(--id-bg-surface) 92%, transparent);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--id-border-subtle);

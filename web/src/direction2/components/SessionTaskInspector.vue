@@ -37,14 +37,14 @@ defineExpose({ openLive });
   min-width: 0;
   min-height: 0;
   width: 100%;
-  background: var(--gb-bg-pane, var(--id-bg-surface));
+  background: var(--gb-bg-drawer, var(--id-bg-surface));
 }
 nav {
   display: flex;
-  gap: 4px;
+  gap: 6px;
   padding: 10px 16px;
-  border-bottom: 1px solid var(--gb-border-quaternary, rgba(28, 28, 28, 0.06));
-  background: var(--gb-bg-drawer, #F8F8F8);
+  border-bottom: 1px solid var(--gb-border-quaternary);
+  background: var(--gb-bg-drawer);
 }
 button {
   background: transparent;
@@ -61,20 +61,21 @@ nav button {
   border-radius: 9999px;
 }
 nav button:hover:not(:disabled) {
-  color: var(--gb-text-primary, #1C1C1C);
-  background: var(--gb-bg-hover, rgba(28, 28, 28, 0.055));
+  color: var(--gb-text-primary);
+  background: var(--gb-bg-hover);
 }
 nav button[aria-pressed=true] {
-  background: var(--gb-bg-elevated, #FFFFFF);
-  color: var(--gb-text-primary, #1C1C1C);
+  background: var(--gb-bg-elevated);
+  color: var(--gb-text-primary);
   font-weight: 600;
-  box-shadow: var(--gb-shadow-active-item, 0 0 0 0.5px rgba(28, 28, 28, 0.08), 0 1px 3px rgba(28, 28, 28, 0.06));
+  box-shadow: var(--gb-shadow-active-item);
 }
 button:disabled, time, small, .muted {
   color: var(--gb-text-quaternary, var(--id-text-muted));
   cursor: default;
 }
 .overview, .timeline {
+  flex: 1;
   overflow: auto;
   overscroll-behavior: contain;
   padding: 16px;
@@ -85,16 +86,17 @@ button:disabled, time, small, .muted {
   box-shadow: none;
   border-radius: 0;
   padding: 0;
+  background: transparent;
 }
 .recent {
   display: inline-block;
   max-width: 100%;
-  margin: 10px 0 2px;
+  margin: 8px 0 0;
   padding: 4px 10px;
   border-radius: 9999px;
-  background: var(--gb-accent-soft, rgba(30, 134, 252, 0.09));
+  background: var(--gb-accent-soft);
   text-align: left;
-  color: var(--gb-accent-text, #0B6DD3);
+  color: var(--gb-accent-text);
   font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
@@ -102,6 +104,6 @@ button:disabled, time, small, .muted {
   text-overflow: ellipsis;
 }
 .recent:hover {
-  background: rgba(30, 134, 252, 0.14);
+  background: var(--gb-bg-active);
 }
 </style>

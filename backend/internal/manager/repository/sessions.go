@@ -440,7 +440,7 @@ func (t *sessionTx) officialConfiguration(v service.Configuration, id string, au
 	return v, nil
 }
 func assistantModelRequired() error {
-	return service.Fail("assistant_model_required", 422, "KIKO 助手尚未配置可用模型，请先配置模型")
+	return service.Fail("assistant_model_required", 422, "HarnessRun 助手尚未配置可用模型，请先配置模型")
 }
 
 // An idle assistant chat can adopt a new model without a new conversation.

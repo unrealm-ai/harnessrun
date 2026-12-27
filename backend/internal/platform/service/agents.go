@@ -344,7 +344,7 @@ func (s *AgentService) Update(ctx context.Context, w, a, id string, r AgentPatch
 			return Fail("agent_version_conflict", 409, "员工已更新，请刷新后重试")
 		}
 		if v.IsAssistant && r.Avatar != nil {
-			return Fail("assistant_avatar_locked", 403, "KIKO 助手使用平台固定头像，不能更换")
+			return Fail("assistant_avatar_locked", 403, "HarnessRun 助手使用平台固定头像，不能更换")
 		}
 		v.CanManage = true
 		old := v

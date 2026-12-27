@@ -792,13 +792,18 @@ watch(scrollSignature, async () => {
   top: 0;
   inset-inline: 0;
   z-index: 12;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(max-content, 1fr);
+  display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 10px;
   min-height: 60px;
-  padding: 10px 16px;
-  background: linear-gradient(to bottom, #FFFFFF 58%, rgba(255, 255, 255, 0.88) 78%, rgba(255, 255, 255, 0));
+  padding: 10px 16px 14px;
+  background: linear-gradient(
+    to bottom,
+    var(--gb-bg-pane) 76%,
+    color-mix(in srgb, var(--gb-bg-pane) 92%, transparent) 88%,
+    transparent
+  );
   pointer-events: none;
 }
 .header-leading,
@@ -812,26 +817,31 @@ watch(scrollSignature, async () => {
   gap: 6px;
   min-width: 0;
 }
+.header-leading:empty {
+  display: none;
+}
 .header-center-pill {
   display: inline-flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
-  min-height: 36px;
+  min-height: 34px;
   max-width: min(360px, 50vw);
-  padding: 4px 14px;
+  padding: 3px 13px;
   border-radius: 9999px;
-  background: rgba(255, 255, 255, 0.94);
+  background: var(--gb-bg-elevated);
+  border: 1px solid var(--gb-border-secondary);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
   box-shadow: var(--gb-shadow-pill-resting);
-  transition: box-shadow 180ms var(--gb-ease-out), background-color 180ms var(--gb-ease-out);
+  transition: box-shadow 180ms var(--gb-ease-out), background-color 180ms var(--gb-ease-out), border-color 180ms var(--gb-ease-out);
 }
 .header-center-pill.has-avatar {
-  padding-left: 6px;
+  padding-left: 5px;
 }
 .header-center-pill.is-elevated {
-  background: rgba(255, 255, 255, 0.97);
+  background: var(--gb-bg-elevated);
+  border-color: var(--gb-border-primary);
   box-shadow: var(--gb-shadow-pill);
 }
 .header-pill-title {
@@ -931,6 +941,13 @@ watch(scrollSignature, async () => {
 .event.report {
   margin-top: 14px;
 }
+/* Align inline execution rows (task links, tool calls, thinking, reports) flush with agent bubble left edge */
+.messages.has-avatar-gutter .event:not(.user):not(.assistant-msg) {
+  padding-inline-start: 34px;
+}
+.messages.has-avatar-gutter .event.turn-event {
+  padding-inline-start: 34px;
+}
 @media (prefers-reduced-motion: no-preference) {
   .event {
     animation: gb-msg-enter 200ms var(--gb-ease-spring) backwards;
@@ -975,20 +992,29 @@ watch(scrollSignature, async () => {
 .card-link {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 13px;
-  border: 0;
-  border-radius: 9999px;
-  background: var(--gb-bg-secondary);
+  gap: 7px;
+  padding: 7px 14px;
+  border: 1px solid var(--gb-border-secondary);
+  border-radius: 12px;
+  background: var(--gb-bg-elevated);
   color: var(--gb-text-primary);
   cursor: pointer;
   font: inherit;
   font-size: 12.5px;
   font-weight: 500;
-  transition: background-color 140ms ease;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.card-link::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--gb-accent);
+  flex-shrink: 0;
 }
 .card-link:hover {
-  background: var(--gb-bg-secondary-hover);
+  background: var(--gb-bg-elevated-hover);
+  border-color: var(--gb-border-primary);
 }
 .gb-card-report-replies {
   margin-top: 8px;
@@ -1448,7 +1474,7 @@ watch(scrollSignature, async () => {
   inset-inline: 0;
   border-top: 0;
   padding: 20px clamp(16px, 4vw, 36px) 16px;
-  background: linear-gradient(to top, #FFFFFF 64%, rgba(255, 255, 255, 0.90) 84%, rgba(255, 255, 255, 0));
+  background: linear-gradient(to top, var(--gb-bg-pane) 68%, color-mix(in srgb, var(--gb-bg-pane) 92%, transparent) 86%, transparent);
   pointer-events: none;
 }
 .gb-composer-stack {
@@ -1469,10 +1495,10 @@ watch(scrollSignature, async () => {
   width: 34px;
   height: 34px;
   border-radius: 9999px;
-  border: 0;
+  border: 1px solid var(--gb-border-secondary);
   background: var(--gb-bg-elevated);
   color: var(--gb-text-primary);
-  box-shadow: 0 2px 10px rgba(28, 28, 28, 0.14), inset 0 0 0 0.5px rgba(28, 28, 28, 0.10);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
   display: inline-flex;
   align-items: center;
   justify-content: center;

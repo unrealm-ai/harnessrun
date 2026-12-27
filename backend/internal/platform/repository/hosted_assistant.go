@@ -66,8 +66,8 @@ func (s *HostedAssistantStore) provisionWorkspaceAssistant(ctx context.Context, 
 	}
 	m := &modelTx{tx: tx, workspace: w}
 	at := &agentTx{model: m}
-	a := service.Agent{ID: service.NewID(), Name: "KIKO 助手", Role: "体验 AI 员工工作方式，帮你配置自己的 AI 员工。",
-		Instruction: "你是 KIKO 助手。根据用户需要推进任务；样例工具不代表真实业务操作。", IsAssistant: true,
+	a := service.Agent{ID: service.NewID(), Name: "HarnessRun 助手", Role: "体验 Agent 工作方式，帮你配置与调度专属 Agent。",
+		Instruction: "你是 HarnessRun 助手。根据用户需要推进任务；样例工具不代表真实业务操作。", IsAssistant: true,
 		Enabled: true, Version: 1, ConfigVersion: 1, AdmissionEpoch: 1}
 	if err = selectAssistantModel(ctx, tx, w, &a); err != nil {
 		return "", err

@@ -730,7 +730,12 @@ const annotatedMessages = computed(() => {
   gap: 8px;
   min-height: 60px;
   padding: 10px 16px;
-  background: linear-gradient(to bottom, #FFFFFF 52%, rgba(255, 255, 255, 0.86) 76%, rgba(255, 255, 255, 0));
+  background: linear-gradient(
+    to bottom,
+    var(--gb-bg-pane) 58%,
+    color-mix(in srgb, var(--gb-bg-pane) 86%, transparent) 80%,
+    transparent
+  );
   pointer-events: none;
 }
 .ch-leading,
@@ -751,14 +756,16 @@ const annotatedMessages = computed(() => {
   max-width: min(360px, 50vw);
   padding: 4px 14px 4px 6px;
   border-radius: 9999px;
-  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid var(--gb-border-subtle);
+  background: color-mix(in srgb, var(--gb-bg-elevated) 92%, transparent);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
   box-shadow: var(--gb-shadow-pill-resting);
-  transition: box-shadow 180ms var(--gb-ease-out), background-color 180ms var(--gb-ease-out);
+  transition: box-shadow 180ms var(--gb-ease-out), background-color 180ms var(--gb-ease-out), border-color 180ms var(--gb-ease-out);
 }
 .ch-center-pill.is-elevated {
-  background: rgba(255, 255, 255, 0.96);
+  background: var(--gb-bg-elevated);
+  border-color: var(--gb-border-default);
   box-shadow: var(--gb-shadow-pill);
 }
 .ch-emp-name {
@@ -803,8 +810,8 @@ const annotatedMessages = computed(() => {
   height: 34px;
   padding: 0 12px;
   border-radius: 9999px;
-  border: 0;
-  background: rgba(255, 255, 255, 0.90);
+  border: 1px solid var(--gb-border-subtle);
+  background: color-mix(in srgb, var(--gb-bg-elevated) 92%, transparent);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   box-shadow: var(--gb-shadow-pill-resting);
@@ -829,17 +836,19 @@ const annotatedMessages = computed(() => {
 }
 .gb-fullscreen-toggle-btn {
   border-radius: 10px;
-  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid var(--gb-border-subtle);
+  background: color-mix(in srgb, var(--gb-bg-elevated) 92%, transparent);
   color: var(--gb-text-primary);
-  box-shadow: inset 0 0 0 0.5px rgba(28, 28, 28, 0.13), 0 1px 3px rgba(28, 28, 28, 0.05);
+  box-shadow: var(--gb-shadow-pill-resting);
 }
 .gb-fullscreen-toggle-btn svg {
   color: var(--gb-text-tertiary);
   transition: color 140ms ease;
 }
 .gb-fullscreen-toggle-btn:hover {
-  background: #F4F3F0;
-  box-shadow: inset 0 0 0 0.5px rgba(28, 28, 28, 0.22), 0 2px 6px rgba(28, 28, 28, 0.07);
+  background: var(--gb-bg-elevated-hover);
+  border-color: var(--gb-border-default);
+  box-shadow: var(--gb-shadow-control);
 }
 .gb-fullscreen-toggle-btn:hover svg {
   color: var(--gb-text-primary);
@@ -1140,7 +1149,12 @@ const annotatedMessages = computed(() => {
   inset-inline: 0;
   z-index: 12;
   padding: 20px clamp(16px, 4vw, 36px) 16px;
-  background: linear-gradient(to top, #FFFFFF 64%, rgba(255, 255, 255, 0.90) 84%, rgba(255, 255, 255, 0));
+  background: linear-gradient(
+    to top,
+    var(--gb-bg-pane) 66%,
+    color-mix(in srgb, var(--gb-bg-pane) 88%, transparent) 84%,
+    transparent
+  );
   pointer-events: none;
 }
 .gb-scroll-bottom-btn {
@@ -1151,7 +1165,7 @@ const annotatedMessages = computed(() => {
   width: 34px;
   height: 34px;
   border-radius: 9999px;
-  border: 0;
+  border: 1px solid var(--gb-border-default);
   background: var(--gb-bg-elevated);
   color: var(--gb-text-primary);
   box-shadow: var(--gb-shadow-control);

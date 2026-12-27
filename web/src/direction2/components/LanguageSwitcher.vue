@@ -103,8 +103,8 @@ function handleSelectChange(event: Event) {
   gap: 2px;
   padding: 2px;
   border-radius: 999px;
-  border: 1px solid var(--d2-border, #e6e4dd);
-  background: var(--d2-bg-subtle, #f4f3ef);
+  border: 1px solid var(--id-border-subtle, #1d2e28);
+  background: var(--id-bg-muted, #16221e);
 }
 
 .kiko-lang-switcher--menu .kiko-lang-segmented {
@@ -116,7 +116,7 @@ function handleSelectChange(event: Event) {
   appearance: none;
   border: 0;
   background: transparent;
-  color: var(--d2-text-secondary, #57534e);
+  color: var(--id-text-secondary, #a6bbb2);
   font-size: 12px;
   font-weight: 500;
   line-height: 1;
@@ -139,13 +139,13 @@ function handleSelectChange(event: Event) {
 }
 
 .kiko-lang-seg-btn:hover {
-  color: var(--d2-text-primary, #1c1917);
+  color: var(--id-text-primary, #ecf5f1);
 }
 
 .kiko-lang-seg-btn.is-active {
-  background: var(--d2-surface, #ffffff);
-  color: var(--d2-text-primary, #1c1917);
-  box-shadow: 0 1px 2px rgba(16, 19, 18, 0.08);
+  background: var(--id-bg-surface, #0d1412);
+  color: var(--id-text-primary, #ecf5f1);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
   font-weight: 600;
 }
 
@@ -154,9 +154,9 @@ function handleSelectChange(event: Event) {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  border: 1px solid var(--d2-border, #e6e4dd);
+  border: 1px solid var(--id-border-subtle, #1d2e28);
   background: transparent;
-  color: var(--d2-text-secondary, #57534e);
+  color: var(--id-text-secondary, #a6bbb2);
   font-size: 12px;
   font-weight: 500;
   padding: 4px 10px;
@@ -166,8 +166,8 @@ function handleSelectChange(event: Event) {
 }
 
 .kiko-lang-btn--single:hover {
-  color: var(--d2-text-primary, #1c1917);
-  background: var(--d2-bg-subtle, #f4f3ef);
+  color: var(--id-text-primary, #ecf5f1);
+  background: var(--id-bg-hover, #1a2823);
 }
 
 .kiko-lang-globe {
@@ -176,9 +176,9 @@ function handleSelectChange(event: Event) {
 }
 
 .kiko-lang-select {
-  border: 1px solid var(--d2-border, #e6e4dd);
-  background: var(--d2-surface, #ffffff);
-  color: var(--d2-text-primary, #1c1917);
+  border: 1px solid var(--id-border-subtle, #1d2e28);
+  background: var(--id-bg-surface, #0d1412);
+  color: var(--id-text-primary, #ecf5f1);
   font-size: 12px;
   border-radius: 6px;
   padding: 4px 8px;

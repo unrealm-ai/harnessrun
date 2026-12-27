@@ -711,14 +711,14 @@ p { color: #526071; line-height: 1.65; }
   padding-top: 5px;
   font-size: 12px;
   font-weight: 600;
-  color: #596575;
+  color: var(--id-text-secondary);
 }
 .taxonomy-pills { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: 1; min-width: 0; }
 .taxonomy-pill, .subcategory-pill {
   appearance: none;
-  border: 1px solid #d7e0ea;
-  background: #ffffff;
-  color: #334155;
+  border: 1px solid var(--id-border-subtle);
+  background: var(--id-bg-surface);
+  color: var(--id-text-secondary);
   border-radius: 999px;
   padding: 5px 13px;
   font-size: 13px;
@@ -728,32 +728,32 @@ p { color: #526071; line-height: 1.65; }
   transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 .taxonomy-pill:hover:not(:disabled), .subcategory-pill:hover:not(:disabled) {
-  border-color: #93b4f5;
-  color: #1d4ed8;
-  background: #f4f8ff;
+  border-color: var(--id-border-hover);
+  color: var(--id-text-primary);
+  background: var(--id-bg-subtle);
 }
 .taxonomy-pill.active {
-  background: #1d4ed8;
-  border-color: #1d4ed8;
-  color: #ffffff;
+  background: var(--id-accent);
+  border-color: var(--id-accent);
+  color: var(--id-text-on-accent);
 }
 .taxonomy-pill.is-more {
   border-style: dashed;
-  color: #64748b;
+  color: var(--id-text-tertiary);
   background: transparent;
 }
 .subcategory-nav {
   padding-top: 10px;
-  border-top: 1px dashed #e2e8f0;
+  border-top: 1px dashed var(--id-border-subtle);
 }
 .subcategory-pill {
   padding: 4px 11px;
   font-size: 12px;
 }
 .subcategory-pill.active {
-  background: #eff6ff;
-  border-color: #3b82f6;
-  color: #1d4ed8;
+  background: var(--id-accent-soft);
+  border-color: var(--id-accent);
+  color: var(--id-accent);
   font-weight: 600;
 }
 .taxonomy-pill:disabled, .subcategory-pill:disabled { opacity: 0.6; cursor: not-allowed; }
@@ -762,24 +762,24 @@ p { color: #526071; line-height: 1.65; }
   flex-direction: column;
   gap: 8px;
   padding-top: 10px;
-  border-top: 1px solid #edf0f4;
+  border-top: 1px solid var(--id-border-subtle);
 }
 .tag-filter-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .tag-filter-head .taxonomy-label { padding-top: 0; }
-.tag-filter-hint { font-size: 12px; color: #7b8794; }
+.tag-filter-hint { font-size: 12px; color: var(--id-text-tertiary); }
 .tag-clear-btn {
   margin-inline-start: auto;
   appearance: none;
   border: 0;
   background: transparent;
-  color: #1d4ed8;
+  color: var(--id-accent);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
   padding: 2px 6px;
   border-radius: 6px;
 }
-.tag-clear-btn:hover:not(:disabled) { background: #eff6ff; }
+.tag-clear-btn:hover:not(:disabled) { background: var(--id-accent-soft); }
 .tag-clear-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .tag-dimension-list { display: flex; flex-direction: column; gap: 8px; }
 .tag-dimension-row { display: flex; align-items: flex-start; gap: 10px; }
@@ -792,24 +792,24 @@ p { color: #526071; line-height: 1.65; }
   padding-top: 4px;
   font-size: 12px;
   font-weight: 500;
-  color: #526071;
+  color: var(--id-text-secondary);
 }
 .dim-dot {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #94a3b8;
+  background: var(--id-text-tertiary);
   flex-shrink: 0;
 }
-.tag-dimension-row[data-dim="capability"] .dim-dot { background: #2563eb; }
-.tag-dimension-row[data-dim="collaboration"] .dim-dot { background: #059669; }
-.tag-dimension-row[data-dim="ecosystem"] .dim-dot { background: #7c3aed; }
+.tag-dimension-row[data-dim="capability"] .dim-dot { background: #38bdf8; }
+.tag-dimension-row[data-dim="collaboration"] .dim-dot { background: #10b981; }
+.tag-dimension-row[data-dim="ecosystem"] .dim-dot { background: #a78bfa; }
 .tag-dimension-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex: 1; min-width: 0; }
 .tag-pill {
   appearance: none;
-  border: 1px solid #d7e0ea;
-  background: #ffffff;
-  color: #3a4a5e;
+  border: 1px solid var(--id-border-subtle);
+  background: var(--id-bg-surface);
+  color: var(--id-text-secondary);
   border-radius: 999px;
   padding: 3px 11px;
   font-size: 12px;
@@ -817,14 +817,14 @@ p { color: #526071; line-height: 1.65; }
   cursor: pointer;
   transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
-.tag-pill:hover:not(:disabled) { border-color: #93b4f5; color: #1d4ed8; background: #f4f8ff; }
-.tag-pill[data-dim="capability"]:hover:not(:disabled) { border-color: #93c5fd; color: #1d4ed8; background: #eff6ff; }
-.tag-pill[data-dim="collaboration"]:hover:not(:disabled) { border-color: #6ee7b7; color: #047857; background: #ecfdf5; }
-.tag-pill[data-dim="ecosystem"]:hover:not(:disabled) { border-color: #c4b5fd; color: #6d28d9; background: #f5f3ff; }
-.tag-pill.active { background: #1d4ed8; border-color: #1d4ed8; color: #ffffff; }
-.tag-pill[data-dim="capability"].active { background: #1d4ed8; border-color: #1d4ed8; color: #ffffff; }
-.tag-pill[data-dim="collaboration"].active { background: #047857; border-color: #047857; color: #ffffff; }
-.tag-pill[data-dim="ecosystem"].active { background: #6d28d9; border-color: #6d28d9; color: #ffffff; }
+.tag-pill:hover:not(:disabled) { border-color: var(--id-border-hover); color: var(--id-text-primary); background: var(--id-bg-subtle); }
+.tag-pill[data-dim="capability"]:hover:not(:disabled) { border-color: rgba(56, 189, 248, 0.45); color: #7dd3fc; background: rgba(56, 189, 248, 0.1); }
+.tag-pill[data-dim="collaboration"]:hover:not(:disabled) { border-color: rgba(16, 185, 129, 0.45); color: #34d399; background: rgba(16, 185, 129, 0.1); }
+.tag-pill[data-dim="ecosystem"]:hover:not(:disabled) { border-color: rgba(167, 139, 250, 0.45); color: #c4b5fd; background: rgba(167, 139, 250, 0.1); }
+.tag-pill.active { background: var(--id-accent); border-color: var(--id-accent); color: var(--id-text-on-accent); }
+.tag-pill[data-dim="capability"].active { background: #0284c7; border-color: #0284c7; color: #ffffff; }
+.tag-pill[data-dim="collaboration"].active { background: #059669; border-color: #059669; color: #ffffff; }
+.tag-pill[data-dim="ecosystem"].active { background: #7c3aed; border-color: #7c3aed; color: #ffffff; }
 .tag-pill:disabled { opacity: 0.45; cursor: not-allowed; }
 .edit-tag-picker {
   width: 100%;
