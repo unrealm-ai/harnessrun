@@ -98,7 +98,12 @@ Release tagging details: [docs/spec/tagged-multiarch-release.md](docs/spec/tagge
 ---
 
 ## Architecture
-![HarnessRun system architecture diagram](docs/architecture/assets/architecture-en.png)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/architecture/assets/architecture-dark.png" />
+    <img src="docs/architecture/assets/architecture-en.png" alt="HarnessRun system architecture diagram: horizontally scalable peer Agent Engine instances with 1-to-1 isolated swappable Harness and Code Sandbox pairs" width="100%" />
+  </picture>
+</p>
 
 > More design docs: [Architecture Overview](docs/architecture/README.md) · [Domain Model](docs/architecture/domain-model.md) · [Conversation Lifecycle](docs/architecture/conversation-lifecycle.md) · [Forking &amp; Customization Guide](docs/forking-guide.md) · [Repo Docs Index](docs/README.md)
 

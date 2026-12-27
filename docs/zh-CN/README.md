@@ -98,7 +98,12 @@ cd harnessrun
 ---
 
 ## 系统架构
-![HarnessRun 系统架构图](../architecture/assets/architecture-zh.png)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../architecture/assets/architecture-dark.png" />
+    <img src="../architecture/assets/architecture-zh.png" alt="HarnessRun 系统架构图：多实例横向扩展 Agent Engine 与 1:1 隔离的可替换 Harness / Code Sandbox 运行对" width="100%" />
+  </picture>
+</p>
 
 > 更多架构与开发文档：[整体架构速览](../architecture/README.md) · [领域模型](../architecture/domain-model.md) · [会话生命周期](../architecture/conversation-lifecycle.md) · [Fork 与二次开发指南](../forking-guide.md) · [仓库文档索引](../README.md)
 

@@ -55,6 +55,7 @@ async function createMinimalReadmeFixture() {
     'docs/assets/readme/preview-carousel-zh.webp',
     'docs/architecture/assets/architecture-en.png',
     'docs/architecture/assets/architecture-zh.png',
+    'docs/architecture/assets/architecture-dark.png',
   ];
   for (const rel of filesToCopy) {
     await copyFileInto(path.join(repoRoot, rel), path.join(dir, rel));

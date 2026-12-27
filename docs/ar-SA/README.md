@@ -106,7 +106,12 @@ cd harnessrun
 ---
 
 ## البنية المعمارية
-![مخطط البنية المعمارية لنظام HarnessRun](../architecture/assets/architecture-en.png)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../architecture/assets/architecture-dark.png" />
+    <img src="../architecture/assets/architecture-en.png" alt="مخطط البنية المعمارية لنظام HarnessRun" width="100%" />
+  </picture>
+</p>
 
 > المزيد من وثائق التصميم: [نظرة عامة على البنية المعمارية](../architecture/README.md) · [نموذج المجال](../architecture/domain-model.md) · [دورة حياة المحادثة](../architecture/conversation-lifecycle.md) · [دليل النسخ والتخصيص](../forking-guide.md) · [فهرس التوثيق](../README.md)
 

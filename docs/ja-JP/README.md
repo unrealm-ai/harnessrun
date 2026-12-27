@@ -98,7 +98,12 @@ cd harnessrun
 ---
 
 ## アーキテクチャ
-![HarnessRun システムアーキテクチャ図](../architecture/assets/architecture-en.png)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../architecture/assets/architecture-dark.png" />
+    <img src="../architecture/assets/architecture-en.png" alt="HarnessRun システムアーキテクチャ図" width="100%" />
+  </picture>
+</p>
 
 > 詳細設計ドキュメント：[アーキテクチャ概要](../architecture/README.md) · [ドメインモデル](../architecture/domain-model.md) · [会話ライフサイクル](../architecture/conversation-lifecycle.md) · [Fork ガイド](../forking-guide.md) · [ドキュメント一覧](../README.md)
 

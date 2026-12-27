@@ -6,6 +6,7 @@ import HomeFooter from './HomeFooter.vue';
 import HomeEmployeeOrbit, { type HeroOrbitEmployee } from './HomeEmployeeOrbit.vue';
 import HomeMissionTheater from './HomeMissionTheater.vue';
 import HomeTemplateDrawer from './HomeTemplateDrawer.vue';
+import HomeArchitectureMatrix from './HomeArchitectureMatrix.vue';
 import AgentTechBadge from './AgentTechBadge.vue';
 import { useI18n } from '../../i18n';
 import { getIndustryDef } from '../../constants/market-taxonomy';
@@ -391,40 +392,6 @@ const channels = computed(() => [
   { key: 'dingtalk', label: t('home.trust.dingtalk') },
   { key: 'wecom', label: t('home.trust.wecom') },
 ]);
-const harnesses = computed(() => [
-  {
-    key: 'pi',
-    name: 'Pi',
-    badge: t('home.harnesses.badgeDefault'),
-    badgeTone: 'mint',
-    config: 'harness: pi-rpc',
-    desc: t('home.harnesses.piDesc'),
-  },
-  {
-    key: 'codex',
-    name: 'Codex',
-    badge: t('home.harnesses.badgePluggable'),
-    badgeTone: 'cyan',
-    config: 'harness: codex',
-    desc: t('home.harnesses.codexDesc'),
-  },
-  {
-    key: 'claude',
-    name: 'Claude Code',
-    badge: t('home.harnesses.badgePluggable'),
-    badgeTone: 'violet',
-    config: 'harness: claude-code',
-    desc: t('home.harnesses.claudeDesc'),
-  },
-  {
-    key: 'custom',
-    name: t('home.harnesses.customName'),
-    badge: t('home.harnesses.badgeExtensible'),
-    badgeTone: 'amber',
-    config: 'harness: custom',
-    desc: t('home.harnesses.customDesc'),
-  },
-]);
 const templateRuntimeSpec = (item: HomeTemplate) => {
   if (item.packages.length > 0) return `pi-rpc · ${item.packages.length} mcp`;
   return 'pi-rpc · podman';
@@ -535,25 +502,9 @@ const templateRuntimeSpec = (item: HomeTemplate) => {
       </section>
 
       <div class="container">
-        <!-- ================= pluggable harness runtimes ================= -->
+        <!-- ================= interactive 1:1 architecture matrix & sketch ================= -->
         <section id="home-harnesses" class="section" :aria-label="t('home.harnesses.title')">
-          <div class="harness-strip">
-            <div class="harness-head">
-              <span class="mono-eyebrow">{{ t('home.harnesses.eyebrow') }}</span>
-              <h2>{{ t('home.harnesses.title') }}</h2>
-              <p>{{ t('home.harnesses.sub') }}</p>
-            </div>
-            <div class="harness-grid">
-              <article v-for="engine in harnesses" :key="engine.key" class="harness-card" :class="`tone-${engine.badgeTone}`">
-                <div class="harness-card-top">
-                  <strong class="harness-name">{{ engine.name }}</strong>
-                  <span class="harness-pill">{{ engine.badge }}</span>
-                </div>
-                <p class="harness-desc">{{ engine.desc }}</p>
-                <code class="harness-code">{{ engine.config }}</code>
-              </article>
-            </div>
-          </div>
+          <HomeArchitectureMatrix :theme="theme" />
         </section>
 
         <!-- ================= theater ================= -->
@@ -915,126 +866,6 @@ const templateRuntimeSpec = (item: HomeTemplate) => {
 .quick { margin-top: 14px; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
 .chip-glass { display: inline-flex; align-items: center; padding: 6px 14px !important; border-radius: 10px; font-size: 12.5px; color: var(--home-text-1); background: var(--home-glass-soft) !important; border: 1px solid var(--home-glass-soft-line) !important; transition: background-color 160ms var(--home-ease), border-color 160ms var(--home-ease), transform 160ms var(--home-ease); }
 .chip-glass:hover { background: var(--home-mint-soft) !important; border-color: var(--home-mint-line) !important; transform: translateY(-1px); }
-
-/* pluggable harness runtimes */
-.harness-strip {
-  padding: 28px 30px;
-  border-radius: 22px;
-  background:
-    radial-gradient(60% 100% at 0% 0%, rgba(43, 207, 153, 0.09) 0%, transparent 62%),
-    var(--home-surface);
-  border: 1px solid var(--home-line);
-}
-.harness-head {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-bottom: 20px;
-}
-.mono-eyebrow {
-  font-family: var(--home-mono);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--home-accent-text);
-}
-.harness-head h2 {
-  margin: 0;
-  font-size: clamp(19px, 1.9vw, 24px);
-  font-weight: 700;
-  letter-spacing: -0.02em;
-}
-.harness-head p {
-  margin: 0;
-  font-size: 14px;
-  color: var(--home-muted);
-}
-.harness-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 14px;
-}
-.harness-card {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 16px 18px;
-  border-radius: 15px;
-  background: var(--home-inset);
-  border: 1px solid var(--home-line);
-  transition: border-color 180ms var(--home-ease), transform 180ms var(--home-ease), box-shadow 180ms var(--home-ease);
-}
-.harness-card:hover {
-  transform: translateY(-2px);
-  border-color: var(--home-mint-line);
-  box-shadow: var(--home-card-hover-shadow);
-}
-.harness-card.tone-mint {
-  border-color: var(--home-mint-line);
-  background: radial-gradient(110% 100% at 100% 0%, rgba(43, 207, 153, 0.1) 0%, var(--home-inset) 65%);
-}
-.harness-card-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.harness-name {
-  font-size: 15px;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-  color: var(--home-text);
-}
-.harness-pill {
-  font-family: var(--home-mono);
-  font-size: 10.5px;
-  font-weight: 600;
-  padding: 2px 8px;
-  border-radius: 999px;
-  white-space: nowrap;
-  background: var(--home-surface-2);
-  border: 1px solid var(--home-line-2);
-  color: var(--home-text-2);
-}
-.harness-card.tone-mint .harness-pill {
-  background: var(--home-mint-soft);
-  border-color: var(--home-mint-line);
-  color: var(--home-accent-text);
-}
-.harness-card.tone-cyan .harness-pill {
-  background: var(--home-cyan-soft);
-  border-color: var(--home-cyan-line);
-  color: var(--home-cyan);
-}
-.harness-card.tone-violet .harness-pill {
-  background: rgba(167, 139, 250, 0.14);
-  border-color: rgba(167, 139, 250, 0.36);
-  color: #c4b5fd;
-}
-.harness-card.tone-amber .harness-pill {
-  background: var(--home-chip-amber-bg);
-  border-color: var(--home-chip-amber-line);
-  color: var(--home-amber-text);
-}
-.harness-desc {
-  margin: 0;
-  font-size: 13px;
-  line-height: 1.55;
-  color: var(--home-text-2);
-  flex: 1;
-}
-.harness-code {
-  display: inline-block;
-  align-self: flex-start;
-  font-family: var(--home-mono);
-  font-size: 11.5px;
-  color: var(--home-accent-text);
-  background: var(--home-surface-1);
-  border: 1px solid var(--home-line);
-  padding: 3px 8px;
-  border-radius: 7px;
-}
 .match { margin-top: 20px; padding: 18px 20px; border-radius: 20px; text-align: left; background: var(--home-panel-bg); border: 1px solid var(--home-glass-line); box-shadow: 0 24px 60px -30px var(--home-shadow); backdrop-filter: blur(22px); -webkit-backdrop-filter: blur(22px); }
 .match-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .match-note { margin: 6px 0 0; color: var(--home-muted); font-size: 13px; }
@@ -1148,7 +979,6 @@ const templateRuntimeSpec = (item: HomeTemplate) => {
 }
 @media (max-width: 1100px) {
   .trust { grid-template-columns: 1fr; }
-  .harness-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 767px) {
   .container { padding: 0 16px; }
@@ -1167,8 +997,7 @@ const templateRuntimeSpec = (item: HomeTemplate) => {
   .promo, .custom { flex-direction: column; align-items: flex-start; }
   /* The header CTA already invites sign-up; a floating card would cover the first screen on phones. */
   .perk { display: none; }
-  .trust, .custom, .harness-strip { padding: 24px; }
-  .harness-grid { grid-template-columns: 1fr; }
+  .trust, .custom { padding: 24px; }
   .portrait { width: 200px; }
   .work { width: 160px; }
   .match-list li { flex-wrap: wrap; }
