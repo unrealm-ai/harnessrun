@@ -201,6 +201,8 @@ type ConversationFilter struct {
 }
 
 type Service struct {
+	// OutputScope explicitly opts a single isolated workspace/agent into output reads.
+	OutputScope  string
 	ProjectRoot  string
 	Store        Store
 	Platform     Platform
