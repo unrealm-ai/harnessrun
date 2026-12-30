@@ -198,6 +198,7 @@ func Run(stderr io.Writer, version string) (exitCode int) {
 	images.Sources = managerStore
 	videos.Notify = managerStore.NotifyVideo
 	managerService := &manager.Service{ProjectRoot: assetConfig.LocalRoot, Store: managerStore, CursorSecret: []byte(secret)}
+	managerService.OutputScope = os.Getenv("HARNESSRUN_SESSION_OUTPUT_SCOPE")
 	channelServer := &managercontroller.ChannelServer{Store: managerStore, Manager: managerService, Token: hubToken, Logger: log}
 	channelServer.Routes(mux)
 	channelServer.TriggerNotificationRoutes(mux)
